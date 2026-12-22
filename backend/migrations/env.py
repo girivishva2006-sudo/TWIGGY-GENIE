@@ -2,7 +2,7 @@ from alembic import context
 from sqlalchemy import create_engine, pool
 
 from backend.app.core.config import DatabaseSettings
-from backend.app.models.user import Base
+from backend.app.models.commerce import Base
 
 
 if context.is_offline_mode():

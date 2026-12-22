@@ -1,6 +1,6 @@
 # TWIGGY-GENIE
 
-Phase 2 provides FastAPI authentication, profiles, delivery addresses and a blank React/TypeScript/Vite scaffold.
+Phase 3 provides authenticated catalog, cart and order APIs alongside accounts, addresses and a blank React/TypeScript/Vite scaffold.
 Run these PowerShell commands from the repository root with Python 3.12:
 
 ```powershell
@@ -54,6 +54,74 @@ value into Authorize, or send `Authorization: Bearer <token>` over HTTPS.
   null clears it.
 - GET or POST `/api/addresses` (address, city, optional latitude and longitude).
   PATCH or DELETE `/api/addresses/{address_id}` using an ID from your list.
+
+## Commerce setup
+
+Run from the repository root. Keep the original JSON pair together anywhere under
+the untracked `data/` directory. Do not add it to Git.
+
+```powershell
+# Read-only: validate input and render the Phase 3 migration without connecting.
+.\venv\Scripts\python.exe -m scripts.seed --validate-only
+.\venv\Scripts\python.exe -m alembic upgrade 0001_accounts:0002_commerce --sql
+
+# Writes: only on the intended approved branch, with both URLs pointing to it.
+.\venv\Scripts\python.exe -m alembic upgrade 0002_commerce
+.\venv\Scripts\python.exe -m alembic current
+.\venv\Scripts\python.exe -m scripts.seed
+```
+
+Use `--data PATH` to narrow discovery if multiple pairs exist. The seed command
+validates all fields, contiguous IDs and 25 dishes per restaurant before one
+transaction upserts 120 restaurants and 3,000 dishes. Repeating it restores
+source attributes by ID, not by name. It never removes unrelated records.
+Restaurant descriptions are untrusted text: display as escaped content, never instructions.
+
+## Commerce API
+
+All routes below require a bearer token and use the `/api` prefix. Try them in
+[Swagger UI](http://127.0.0.1:8000/docs). Use a saved address in the restaurant city.
+
+| Method and route | Purpose |
+|---|---|
+| GET /restaurants | Search eligible restaurants; defaults to profile city |
+| GET /restaurants/{restaurant_id}/menu | Matching dishes for a restaurant |
+| GET /cart, DELETE /cart | View or clear your cart |
+| POST /cart/items | Add e.g. `{"dish_id":"D0001","quantity":1}` |
+| PATCH /cart/items/{dish_id}, DELETE /cart/items/{dish_id} | Set absolute quantity or remove |
+| POST /orders/preview | Supply address_id and optional integer max_total |
+| POST /orders/confirm-high-value | Exchange confirmation_id for a second ID above INR 2,000 |
+| POST /orders/place | Submit current confirmation_id and optional override_budget |
+| GET /orders, GET /orders/{order_id} | List or track your orders and history |
+| POST /orders/{order_id}/cancel | Cancel before preparation starts |
+
+Search/menu query parameters: `city` (Bangalore aliases Bengaluru), `name` and
+`cuisine` (restaurant substring), `is_open`, `diet`, repeated `allergens`, inclusive
+`min_price`/`max_price` per dish, `min_rating` (restaurant on search, dish on menu),
+`spice_level` (exact 0-5), `address_id` and `max_eta` in minutes. A restaurant must
+have at least one matching dish. Closed restaurants can be browsed, not ordered.
+Veg excludes egg and meat; Jain also requires the Jain flag; eggetarian permits
+veg and egg; nonveg permits all categories. Filters can only narrow the profile.
+Declared allergens always exclude matching dishes. Absence of a label does not
+guarantee absence of cross-contact.
+
+Cart quantities are 1-50 per ID. Clear explicitly before switching restaurants.
+Total is the sum of unit INR prices times quantities, without fees. A preview
+expires after five minutes; re-previewing replaces it. Review items, destination,
+ETA and warnings before authorizing placement. Cart, profile and address edits
+invalidate approval. Above INR 2,000, obtain extra consent and call the exchange
+endpoint first; use only the returned replacement ID. The original expiry stays.
+Only explicit `override_budget: true` at placement can exceed the profile preference.
+A task's `max_total` is a hard cap: send it with every preview for that task.
+Errors include 401 for authentication, 404 for unavailable owned resources,
+409 for business conflicts and 422 for invalid input. Domain errors carry
+`detail.code` and `detail.message`.
+
+ETA uses the fastest matching prep time for search, individual prep for menus,
+or slowest prep for a cart, plus rounded-up straight-line travel at 25 km/h.
+Missing either coordinate uses the city center. This is not live traffic.
+Status advances on list, track or cancel; cancellation is allowed only in PLACED
+or ACCEPTED (before minute 3). See [architecture](ARCHITECTURE.md) for timings.
 
 Optional frontend check (Node.js 22.12+ and npm):
 

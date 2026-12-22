@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from ..core.database import get_db
 from ..core.security import hasher, issue_token, token_subject, verify_password
 from ..models.user import Address, User
+from ..services.cart import invalidate, lock_owner
 from ..schemas.accounts import (
     AddressCreate, AddressOut, AddressPatch, Credentials, Evaluation, Patch,
     Profile, ProfilePatch, Signup, Token,
@@ -79,6 +80,11 @@ def profile(user: Current):
 
 
 def update(db: Session, record: User | Address, changes: Patch):
+    owner_id = record.id if isinstance(record, User) else record.user_id
+    lock_owner(db, owner_id)
+    if isinstance(record, Address) and not db.get(Address, record.id, populate_existing=True):
+        raise HTTPException(404, "Address not found")
+    invalidate(db, owner_id)
     for key, value in changes.model_dump(exclude_unset=True).items():
         setattr(record, key, value)
     db.commit()
@@ -121,5 +127,7 @@ def edit_address(address: Owned, data: AddressPatch, db: DB):
 
 @router.delete("/addresses/{address_id}", status_code=204)
 def delete_address(address: Owned, db: DB):
+    lock_owner(db, address.user_id)
+    invalidate(db, address.user_id)
     db.delete(address)
     db.commit()
