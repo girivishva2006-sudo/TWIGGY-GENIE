@@ -1,0 +1,156 @@
+"""Resolve common follow-ups against verified references, never model prose."""
+import json
+import re
+
+from sqlalchemy import select
+
+from ..models.commerce import Dish
+from ..schemas.commerce import Filters
+from ..services import catalog
+from .memory import Pending, budget_action, visible
+from .policy import Policy
+from .provider import Call
+
+NUMBERS = "zero one two three four five six seven eight nine ten".split()
+
+
+def prompt(policy: Policy, messages, dishes):
+    # Don't reintroduce saved street addresses from previous server-rendered previews.
+    def excerpt(m):
+        text = m.content.split("Preview only:", 1)[0] if m.role == "assistant" else m.content
+        return {"role": m.role, "text": visible(text)[:240]}
+
+    context = {
+        "memory": policy.memory.model_dump(exclude_none=True),
+        "recent": [excerpt(m) for m in reversed(messages)],
+        "menu_refs": [[d.id, visible(d.name)[:64]] for d in dishes],
+        "live_cart": [[i.dish_id, i.quantity, i.price] for i in policy.current.items],
+        "live_total": policy.current.total,
+    }
+    return json.dumps({"untrusted_context": context, "current_request": policy.message},
+                      ensure_ascii=False, separators=(",", ":"))
+
+
+def _choose(policy, action, choices, quantity=None, replace=None):
+    if len(choices) != 1:
+        options = ", ".join(choices[:8])
+        question = f"Which dish ID should I {action}" + (f": {options}?" if options else "?")
+        policy.memory.pending = Pending(action=action, choices=choices, quantity=quantity,
+                                        replace=replace, question=question)
+        return question
+    args = {"dish_id": choices[0]}
+    if quantity is not None:
+        args["quantity"] = quantity
+    policy.replace_id = replace
+    policy.plan = Call({"add": "add_to_cart", "swap": "add_to_cart",
+                        "update": "update_cart_item", "remove": "remove_cart_item"}[action], args)
+
+
+def _swap(db, user, policy, line):
+    old = db.get(Dish, line.dish_id)
+    hard = policy.memory.hard
+    options = catalog.get_menu(db, user, old.restaurant_id, policy.filters(Filters(is_open=True)),
+                               max_spice=hard.max_spice)
+    choices = [d for d in options if d.spice_level < old.spice_level and (
+        not hard.max_total or policy.current.total + (d.price - line.price) * line.quantity <= hard.max_total)]
+    if not choices:
+        return "No milder option matches these constraints. Which dish would you like to review?"
+    choices.sort(key=lambda d: (d.spice_level, d.id))
+    question = "Which milder replacement should I use? " + ", ".join(
+        f"{d.name[:64]} ({d.id}, INR {d.price})" for d in choices[:5])
+    policy.memory.pending = Pending(action="swap", choices=[d.id for d in choices[:5]],
+                                    quantity=line.quantity, replace=line.dish_id, question=visible(question))
+    return question
+
+
+def resolve(db, user, policy, recent):
+    """Return a prompt and optionally a local response instead of generating."""
+    mem = policy.memory
+    text = " ".join(policy.message.casefold().split()).rstrip(".!?")
+    text = text.removeprefix("please ").removesuffix(" please")
+    maximum = mem.hard.max_total
+    action = budget_action(text, maximum)
+    if action == "":
+        mem.pending = None
+        if maximum is None:
+            return "", "I removed the maximum budget for this conversation."
+        return "", f"Your maximum budget for this conversation is now INR {maximum}."
+    if action:
+        text = action
+    refs = db.scalars(select(Dish).where(Dish.id.in_(mem.dishes))).all() if mem.dishes else []
+    message = prompt(policy, recent, refs)
+    items = policy.current.items
+    ids = [i.dish_id for i in items]
+    pending = mem.pending
+    mem.pending = None
+    question = None
+    if pending and pending.action in ("add", "remove", "update", "swap") and re.fullmatch(r"d\d{4}", text):
+        if pending.choices and text.upper() not in pending.choices:
+            mem.pending = pending
+            return message, pending.question
+        if pending.action == "swap" and not pending.replace:
+            line = next((item for item in items if item.dish_id == text.upper()), None)
+            question = _swap(db, user, policy, line) if line else "Which current cart dish should I replace?"
+        else:
+            question = _choose(policy, pending.action, [text.upper()], pending.quantity, pending.replace)
+    elif re.fullmatch(r"(?:what(?:'s| is) )?(?:my |the )?(?:cart )?total(?: now)?", text):
+        policy.plan = Call("view_cart", {})
+    elif re.fullmatch(r"(?:show me |find |suggest )?(?:another|a different) restaurant", text):
+        policy.another = True
+        policy.plan = Call("search_restaurants", {"is_open": True})
+    elif re.fullmatch(r"(?:swap|replace) (?:it|that|that one) (?:for|with) something (?:less spicy|milder)", text):
+        if len(items) == 1:
+            question = _swap(db, user, policy, items[0])
+        else:
+            question = "Which cart dish ID should I replace?"
+            mem.pending = Pending(action="swap", choices=ids, question=question)
+    elif match := re.fullmatch(r"(?:make|set|change|update) (it|that|that one|d\d{4})(?: to)? (\w+)", text):
+        number = match[2]
+        quantity = NUMBERS.index(number) if number in NUMBERS else (
+            int(number) if re.fullmatch(r"[0-9]{1,2}", number) else 0)
+        targets = [match[1].upper()] if match[1].startswith("d") else ids
+        question = (_choose(policy, "update", targets, quantity) if 1 <= quantity <= 50
+                    else "What whole quantity from 1 to 50 should I set?")
+    elif match := re.fullmatch(r"remove (it|that|that one|d\d{4})(?: from (?:my |the )?cart)?", text):
+        question = _choose(policy, "remove", [match[1].upper()] if match[1].startswith("d") else ids)
+    elif text in ("clear cart", "clear my cart", "clear the cart", "empty my cart"):
+        policy.plan = Call("clear_cart", {})
+    elif (text.startswith("add ") and "address" not in text
+          and (policy.resumed or not re.search(r"\bd\d{4}\b", text))):
+        target = re.sub(r" to (?:the |my )?cart$", "", text[4:]).removeprefix("the ")
+        quantity = 1
+        number, _, rest = target.partition(" ")
+        if number in NUMBERS or re.fullmatch(r"[0-9]{1,2}", number):
+            quantity = NUMBERS.index(number) if number in NUMBERS else int(number)
+            target = rest
+        if not 1 <= quantity <= 50 or re.match(r"[+\-\d]", target):
+            return message, "What whole quantity from 1 to 50 should I add?"
+        if re.fullmatch(r"d\d{4}", target):
+            choices = [target.upper()]
+        elif target in ("it", "that", "that one"):
+            choices = mem.dishes
+        else:
+            choices = [d.id for d in refs if d.name.casefold() == target] or [
+                d.id for d in refs if target and target in d.name.casefold()]
+        if not choices:
+            question = "Which dish ID should I add? Please select it from a menu."
+            mem.pending = Pending(action="add", quantity=quantity, question=question)
+        else:
+            question = _choose(policy, "add", choices, quantity)
+    return message, question
+
+
+def record_results(memory, result):
+    for entry in result.results:
+        name, data = entry["tool"], entry["data"]
+        memory.recent_actions = (memory.recent_actions + [name])[-5:]
+        if name == "get_menu":
+            memory.dishes = [d["id"] for d in data["dishes"][:25]]
+            if memory.dishes:
+                memory.restaurants = [data["dishes"][0]["restaurant_id"]]
+        elif name == "search_restaurants":
+            ids = [r["id"] for r in data["restaurants"][:12]]
+            memory.restaurants = (ids + memory.restaurants)[:12] if len(ids) == 1 else ids
+            memory.dishes = []
+    if not memory.pending and not result.results and result.response.endswith("?"):
+        memory.pending = Pending(action="details", question=visible(result.response.splitlines()[-1])[:240])

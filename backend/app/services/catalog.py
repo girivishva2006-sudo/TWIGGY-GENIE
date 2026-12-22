@@ -63,7 +63,7 @@ def require_safe(dish: Dish, user: User):
         raise CommerceError("unsafe_dish", f"Remove {dish.id}: diet or allergen conflict")
 
 
-def _matches(db: Session, user: User, f: Filters, restaurant_id: str | None):
+def _matches(db: Session, user: User, f: Filters, restaurant_id: str | None, max_spice=None):
     address = delivery_address(db, user, f.address_id) if f.address_id else None
     if address and f.city and city_key(address.city) != city_key(f.city):
         raise CommerceError("city_mismatch", "Choose an address in the requested city", 422)
@@ -91,6 +91,7 @@ def _matches(db: Session, user: User, f: Filters, restaurant_id: str | None):
                     and allowed(dish, f.diet or user.diet, f.allergens)
                     and dish.price >= f.min_price
                     and (f.max_price is None or dish.price <= f.max_price)
+                    and (max_spice is None or dish.spice_level <= max_spice)
                     and (f.spice_level is None or dish.spice_level == f.spice_level)
                     and (not restaurant_id or dish.rating >= f.min_rating)
                     and (f.max_eta is None or eta <= f.max_eta)):
@@ -99,13 +100,13 @@ def _matches(db: Session, user: User, f: Filters, restaurant_id: str | None):
             yield r, matches
 
 
-def search_restaurants(db: Session, user: User, filters: Filters) -> list[RestaurantResult]:
+def search_restaurants(db: Session, user: User, filters: Filters, *, max_spice=None) -> list[RestaurantResult]:
     return [RestaurantResult(**RestaurantData.model_validate(r).model_dump(), eta_minutes=min(t for _, t in dishes))
-            for r, dishes in _matches(db, user, filters, None)]
+            for r, dishes in _matches(db, user, filters, None, max_spice)]
 
 
-def get_menu(db: Session, user: User, restaurant_id: str, filters: Filters) -> list[MenuItem]:
+def get_menu(db: Session, user: User, restaurant_id: str, filters: Filters, *, max_spice=None) -> list[MenuItem]:
     if not db.get(Restaurant, restaurant_id):
         raise CommerceError("restaurant_missing", "Restaurant not found", 404)
     return [MenuItem(**DishData.model_validate(dish).model_dump(), eta_minutes=eta)
-            for _, matches in _matches(db, user, filters, restaurant_id) for dish, eta in matches]
+            for _, matches in _matches(db, user, filters, restaurant_id, max_spice) for dish, eta in matches]

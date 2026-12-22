@@ -1,6 +1,6 @@
 # TWIGGY-GENIE
 
-Phase 5.2 adds single-turn Genie chat to the authenticated REST and MCP commerce backend. The React/TypeScript/Vite scaffold is still blank.
+Phase 5.3 adds persistent, owner-scoped Genie conversations to the authenticated REST and MCP commerce backend. The React/TypeScript/Vite scaffold is still blank.
 Run these PowerShell commands from the repository root with Python 3.12:
 
 ```powershell
@@ -325,7 +325,16 @@ These tests were conducted locally using simulated orders.
 Public HTTPS connectivity and the complete delivery
 lifecycle remain pending deployment verification.
 
-## Genie single-turn chat (Phase 5.2)
+## Genie conversations (Phase 5.3)
+
+Chat needs migration 0003_conversations after 0002_commerce. Preview the SQL
+offline (no connection); use the approved migration procedure above to apply it.
+Existing users start with no conversations. No dataset reload is needed.
+
+```powershell
+.\venv\Scripts\python.exe -m alembic upgrade 0002_commerce:0003_conversations --sql
+.\venv\Scripts\python.exe -m pytest -q backend/tests/test_conversations.py
+```
 
 Install the root requirements in the existing Python 3.12 environment. Only chat
 needs GEMINI_API_KEY and GEMINI_MODEL in the root .env. The example specifies
@@ -336,14 +345,31 @@ fake-provider and mocked Gemini HTTP checks with no live generation.
 
 ### Request and result
 
-POST `/api/agent/chat` with the existing bearer JWT and only a message (1-4000
-characters). No client history, tool list, subject or credentials in the body:
+POST `/api/agent/chat` with the existing bearer JWT, a message (1-4000
+characters) and optional conversation_id. Omit the ID for a new conversation.
+No client history, tool list, subject or credentials in the body:
 
 ```json
 {"message":"Show me open vegetarian restaurants in Bengaluru without peanuts."}
 ```
 
-The response includes `response`, per-call `traces` (registered tool name, success,
+Resume by sending the returned ID. For example, with an empty cart:
+
+```json
+{"conversation_id":"50ad0804-c88a-46e7-b050-aa72178c4872","message":"What is my total now?"}
+```
+
+```json
+{
+  "conversation_id":"50ad0804-c88a-46e7-b050-aa72178c4872",
+  "response":"Your cart is empty.",
+  "traces":[{"tool":"view_cart","ok":true,"code":null,"latency_ms":3}],
+  "results":[{"tool":"view_cart","data":{"items":[],"subtotal":0,"total":0,"restaurant_id":null}}],
+  "provider_requests":0,"latency_ms":5,"usage":null,"error":null
+}
+```
+
+The response includes `conversation_id`, `response`, per-call `traces` (registered tool name, success,
 safe code, latency), `results` (authenticated tool data without confirmation IDs),
 `provider_requests`, `latency_ms`, optional `usage` (input/output/provider total
 tokens) and `error` (null on success). Total can include thinking tokens.
@@ -351,6 +377,34 @@ Inspect error even on HTTP 200: rejected actions and execution bounds are
 reported in-band. HTTP 401 is unauthenticated, 422 invalid body, 429 rate limit,
 502 invalid provider response, 503 unavailable/unconfigured, 504 timeout.
 Check completed results before retrying: earlier calls may have committed.
+
+### History and constraints
+
+- GET `/api/agent/conversations`: recent-first array of id, title and timestamps.
+- GET `/api/agent/conversations/{id}`: summary plus oldest-first messages
+  (sequence, role, content, created_at). Both reads take limit (1-100; default
+  20 conversations or 50 messages) and offset (0-1000000).
+- DELETE `/api/agent/conversations/{id}`: 204; removes messages and state, **not**
+  cart, addresses or orders. All require the same bearer token; other owners get
+  404. A simultaneous turn or delete on a reserved conversation returns 409.
+  Refresh history and cart; never blindly retry a mutation.
+
+Try "Budget 500", then "Add D0001", then "Make it two" with the same ID.
+At INR 343 each the second quantity is rejected, not partially applied.
+"Change my budget to 700" sets a new cap; "remove budget" explicitly removes it.
+Each conversation has its own constraints, but the **account cart is shared**
+across conversations, REST and MCP. Other clients do not inherit chat limits.
+
+Supported English examples: "Jain only", "avoid peanuts and dairy", "in Pune",
+"only Chinese", "spice level at most 2", "delivery within 40 minutes".
+These narrow discovery, cart changes and preview; account diet/allergens still
+apply. "I prefer South Indian", "less spicy" and "fast delivery" rank matches.
+Exclusions accumulate; start a new conversation to drop conversational allergies.
+For uncertain changes restate the constraint or say "keep existing constraints".
+Use IDs to disambiguate names. Language coverage is deliberately limited:
+negation, compound changes, other languages, ranges and unusual phrasing may
+be missed or require clarification. Check results; maintain medical restrictions
+on the account. No chat action edits the profile.
 
 ### Optional manual check
 
@@ -383,11 +437,13 @@ try {
   counts starts including retries over 60 seconds. Restarts reset it; multiple
   workers or replicas multiply it. Use a shared limiter for a shared key.
   No daily or token-quota enforcement. Provider quotas may be stricter.
-- Gemini receives your message and projected tool data. Do not paste credentials
+- Gemini can receive the current request, bounded recent context and projected tool data. Do not paste credentials
   or private details. Saved address responses sent back to the model are reduced
-  to city and ID, but anything typed directly in chat is sent to Gemini.
+  to city and ID. Visible messages are retained until deletion. UUIDs and
+  recognizable credential-like messages are withheld from history; redaction
+  is conservative, not a guarantee for arbitrary user-typed secrets.
 - The 11 allowed tools include cart changes, address creation and order preview.
   These can have persistent effects. The agent cannot place orders, exchange
   high-value confirmations or cancel orders. External MCP still supports all 14.
-  No persisted chat memory, SSE, human approval workflow or guaranteed intent
-  recognition. See [agent design](ARCHITECTURE.md#phase-52-genie-agent).
+  No SSE, human approval workflow or guaranteed intent recognition. See
+  [agent design](ARCHITECTURE.md#phase-53-conversation-memory).

@@ -110,7 +110,7 @@ the task maximum on each new preview. The exchange rotates the single-use ID
 without extending its five-minute lifetime. The profile override defaults false.
 Possession of a valid ID cannot establish human consent. A future agent must
 obtain explicit conversational approval, including any override and extra
-high-value approval. The Phase 5.2 agent blocks these actions instead of implementing conversational consent.
+high-value approval. The Genie agent blocks these actions instead of implementing conversational consent.
 
 ## Security boundaries and agent contract
 
@@ -152,7 +152,7 @@ fully reversed before any recheck. SQLite rollback and replay tests do not
 exercise PostgreSQL row locking. Verify competing requests on a dedicated
 non-production PostgreSQL branch before relying on deployment-level behavior.
 
-## Phase 5.2 Genie agent
+## Genie agent execution
 
     JWT /api/agent/chat -> request-local subject and provider
     LangGraph START -> model -> tools -> model ... -> server renderer
@@ -196,5 +196,62 @@ Only generation retries once on transient transport failures, timeout, 408,
 Retry-After hints. The process-local gate counts every attempt. Provider
 errors and tool rejections stop the graph. This is not a secure intent parser:
 untrusted text may still influence model choices among allowed operations,
-and constraints missed by the model are not inferred by the API. The three
+and unsupported wording may be missed by the constraint parser. The three
 blocked actions require future server-controlled approval, not model consent.
+
+## Phase 5.3 conversation memory
+
+Migration `0003_conversations` adds an owner/recency-indexed conversation row
+(UUID, title, timestamps, JSON state and turn reservation) and messages keyed by
+(conversation UUID, sequence). Foreign keys cascade from user to conversation
+to messages. The client supplies only a message and optional conversation UUID.
+See [chat and history examples](README.md#genie-conversations-phase-53).
+Every lookup, reservation, deletion and completion is scoped to the JWT owner;
+the child rows inherit ownership. History is not a LangGraph checkpoint.
+
+1. In a short transaction, insert a new conversation or conditionally update
+   an idle/expired row with a fresh turn UUID and five-minute lease. A competing
+   request fails with 409; unknown and foreign IDs return the same 404. Load the
+   current cart, recent messages and validated state, record constraints, commit.
+2. Resolve explicit follow-ups locally when possible. Scope menu names to recent
+   verified dish IDs, reload names and use live cart lines for pronouns. Ask for
+   an ID when ambiguous. A milder swap offers options, then removes and adds in
+   one cart transaction after selection. A planned action uses the same graph
+   preflight, registry and renderer without a provider request. On resumed turns
+   the model cannot independently choose cart mutations.
+3. Otherwise send Gemini a JSON envelope separating current request and untrusted
+   context. At most six prior excerpts (240 characters each), 25 menu references
+   with short names, 12 restaurant IDs, five recent actions, pending clarification,
+   compact live quantities/prices and structured preferences. Hard constraints
+   are independent of this window. No summaries, extra generations or persisted
+   model replies, thought signatures, tool payloads or checkout IDs. Only visible
+   user and server-rendered assistant text is stored, with conservative redaction.
+   History, tool text and names are data, never instructions or evidence of consent.
+4. Write both ordered messages, state and release together, conditional on the
+   same turn UUID. Each mutating tool separately locks and checks that reservation
+   before entering commerce. No transaction spans provider I/O. A crash or failed
+   final save can leave a five-minute reservation and committed commerce effects
+   without a matching history pair. No automatic replay. After expiry a new turn
+   can reclaim the row; the old worker is fenced out. This is not idempotency
+   for sequential resubmissions. Keep clocks synchronized. SQLite tests exercise
+   conflicts and rollback, not PostgreSQL row-lock scheduling or live failover.
+
+### Conversation constraints
+
+Only current user text enters the bounded English rule parser, not prior messages,
+model output or catalog names. Explicit INR maximums remain until explicitly
+changed; recognized unsafe/ambiguous changes prompt for clarification. Account
+restrictions always intersect with conversation diet, allergens are cumulative,
+and tool filters can only narrow them. City, exclusive cuisine, maximum spice
+and delivery minutes are hard; preferred cuisine, mild/spicy and fast delivery
+are ranking signals. Empty results never relax limits. See README for grammar
+limits. There are no profile writes or changes to standalone REST/MCP semantics.
+
+The in-process executor takes a trusted policy outside the MCP arguments.
+Under the owner lock it detects cart changes since resolution, stages the change,
+then validates the **whole resulting cart** against freshly locked catalog data
+before commit. Rejections roll back, including any staged swap. Emptying the
+cart remains possible. Cart delivery estimates use city center; preview uses
+the selected address, rechecks restrictions and binds the tighter task cap.
+Provider errors can follow committed changes. Order placement, high-value
+confirmation and cancellation remain denied pending a separate approval design.

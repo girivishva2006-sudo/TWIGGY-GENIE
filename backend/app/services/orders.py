@@ -71,9 +71,11 @@ def _issue(db, user, quote, fingerprint, expiry, high_verified=False):
     return result
 
 
-def preview_order(db: Session, user: User, data: PreviewRequest):
+def preview_order(db: Session, user: User, data: PreviewRequest, *, validate=None):
     user = lock_owner(db, user.id)
-    _, quote, fingerprint = _quote(db, user, data.address_id, data.max_total)
+    cart, quote, fingerprint = _quote(db, user, data.address_id, data.max_total)
+    if validate:
+        validate(db, cart, quote["eta_minutes"])
     return _issue(db, user, quote, fingerprint, now() + timedelta(minutes=5))
 
 

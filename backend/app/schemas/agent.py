@@ -1,4 +1,6 @@
-from typing import Annotated
+from datetime import datetime
+from typing import Annotated, Literal
+from uuid import UUID
 
 from pydantic import BaseModel, Field, StringConstraints
 
@@ -6,6 +8,7 @@ from .accounts import Input
 
 
 class ChatRequest(Input):
+    conversation_id: UUID | None = None
     message: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
 
 
@@ -23,6 +26,7 @@ class Usage(BaseModel):
 
 
 class ChatResponse(BaseModel):
+    conversation_id: UUID
     response: str
     traces: list[ToolTrace]
     results: list[dict]
@@ -30,3 +34,21 @@ class ChatResponse(BaseModel):
     provider_requests: int
     latency_ms: int
     error: str | None = None
+
+
+class ConversationSummary(BaseModel):
+    id: UUID
+    title: str
+    created_at: datetime
+    updated_at: datetime
+
+
+class MessageOut(BaseModel):
+    sequence: int
+    role: Literal["user", "assistant"]
+    content: str
+    created_at: datetime
+
+
+class ConversationHistory(ConversationSummary):
+    messages: list[MessageOut]

@@ -89,17 +89,17 @@ class ErrorResult(BaseModel):
     error: Failure
 
 
-def search(db, user, args):
-    return Results(restaurants=catalog.search_restaurants(db, user, args))
+def search(db, user, args, **options):
+    return Results(restaurants=catalog.search_restaurants(db, user, args, **options))
 
 
-def menu(db, user, args):
-    return MenuResults(dishes=catalog.get_menu(db, user, args.restaurant_id, args))
+def menu(db, user, args, **options):
+    return MenuResults(dishes=catalog.get_menu(db, user, args.restaurant_id, args, **options))
 
 
-def preview(db, user, args):
+def preview(db, user, args, **options):
     address_id = addresses.preview_destination(db, user, args.address_id)
-    return orders.preview_order(db, user, PreviewRequest(address_id=address_id, max_total=args.max_total))
+    return orders.preview_order(db, user, PreviewRequest(address_id=address_id, max_total=args.max_total), **options)
 
 
 @dataclass(frozen=True)
@@ -138,11 +138,11 @@ TOOLS = {
     "view_cart": Tool(Input, Basket, lambda db, u, a: cart.view_cart(db, u),
         "Read the current cart and server-calculated INR totals.", read_only=True),
     "update_cart_item": Tool(Add, Basket,
-        lambda db, u, a: cart.change_item(db, u, a.dish_id, Change(quantity=a.quantity)),
+        lambda db, u, a, **kw: cart.change_item(db, u, a.dish_id, Change(quantity=a.quantity), **kw),
         "Set an existing dish's absolute quantity. Invalidates previews.", destructive=True, idempotent=True),
-    "remove_cart_item": Tool(Remove, Basket, lambda db, u, a: cart.change_item(db, u, a.dish_id, None),
+    "remove_cart_item": Tool(Remove, Basket, lambda db, u, a, **kw: cart.change_item(db, u, a.dish_id, None, **kw),
         "Remove one dish line and invalidate previews.", destructive=True, idempotent=True),
-    "clear_cart": Tool(Input, Basket, lambda db, u, a: cart.clear_cart(db, u),
+    "clear_cart": Tool(Input, Basket, lambda db, u, a, **kw: cart.clear_cart(db, u, **kw),
         "Remove all cart items and invalidate previews.", destructive=True, idempotent=True),
     "list_addresses": Tool(Input, AddressList,
         lambda db, u, a: AddressList(addresses=addresses.list_addresses(db, u)),
@@ -182,7 +182,7 @@ def validate_arguments(tool: Tool, arguments: dict) -> Input:
     return tool.inputs.model_validate_json(json.dumps(arguments, allow_nan=False), strict=True)
 
 
-def execute(subject: UUID, name: str, arguments: dict) -> types.CallToolResult:
+def execute(subject: UUID, name: str, arguments: dict, policy=None) -> types.CallToolResult:
     tool = TOOLS.get(name)
     if not tool:
         return failure("unknown_tool", "Use tools/list to select a supported tool")
@@ -195,7 +195,8 @@ def execute(subject: UUID, name: str, arguments: dict) -> types.CallToolResult:
             user = db.get(User, subject)
             if user is None:
                 return failure("unauthorized", "Authenticate again")
-            value = tool.run(db, user, args)
+            # Optional trusted in-process policy; never accepted from MCP arguments.
+            value = policy.invoke(db, user, name, args, tool) if policy else tool.run(db, user, args)
             return result(tool.output.model_validate(value, from_attributes=True))
     except CommerceError as exc:
         return failure(exc.code, exc.message)

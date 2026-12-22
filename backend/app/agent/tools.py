@@ -10,6 +10,7 @@ from ..mcp import tools as registry
 from ..schemas.accounts import Allergen
 from ..schemas.agent import ToolTrace
 from .provider import Call
+from .policy import Policy
 
 # New MCP functionality stays inaccessible until explicitly reviewed.
 ALLOWED = frozenset({
@@ -71,6 +72,7 @@ class Prepared:
     name: str
     args: dict
     write_key: tuple | None
+    policy: Policy | None = None
 
 
 def prepare(call: Call, writes: set[tuple]) -> Prepared | ToolTrace:
@@ -103,7 +105,7 @@ def prepare(call: Call, writes: set[tuple]) -> Prepared | ToolTrace:
 
 async def dispatch(subject: UUID, call: Prepared) -> tuple[ToolTrace, dict]:
     start = monotonic()
-    result = await to_thread.run_sync(registry.execute, subject, call.name, call.args)
+    result = await to_thread.run_sync(registry.execute, subject, call.name, call.args, call.policy)
     data = result.structuredContent
     code = data["error"]["code"] if result.isError else None
     trace = ToolTrace(tool=call.name, ok=not result.isError, code=code,

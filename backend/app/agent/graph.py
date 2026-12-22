@@ -1,7 +1,7 @@
 """Bounded, non-persistent LangGraph with request-local state and a shared RPM gate."""
 import asyncio
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from threading import Lock
 from time import monotonic
 from typing import TypedDict
@@ -15,6 +15,7 @@ from langsmith import tracing_context
 from ..core.database import settings
 from ..schemas.agent import ChatResponse, ToolTrace, Usage
 from .provider import Exchange, Provider, ProviderError, Reply
+from .policy import Policy
 from .render import ERRORS, PROMPTS, describe
 from .tools import DECLARATIONS, dispatch, for_provider, prepare
 
@@ -44,6 +45,7 @@ gate = RateGate()
 class Turn:
     subject: UUID
     provider: Provider
+    policy: Policy
     started: float = field(default_factory=monotonic)
     requests: int = 0
     writes: set[tuple] = field(default_factory=set)
@@ -64,6 +66,8 @@ class State(TypedDict, total=False):
 
 async def model(state: State, runtime: Runtime[Turn]):
     turn = runtime.context
+    if turn.policy.plan:
+        return {"reply": Reply(text="DONE") if state["history"] else Reply(calls=(turn.policy.plan,))}
     if len(state["history"]) >= settings.agent_max_iterations:
         return {"error": "iteration_limit"}
     for attempt in range(2):
@@ -116,7 +120,10 @@ async def tools(state: State, runtime: Runtime[Turn]):
         if isinstance(prepared, ToolTrace):
             turn.traces.append(prepared)
             return {"error": prepared.code}
-        pending.append(prepared)
+        policy = turn.policy
+        if prepared.write_key and not policy.allows_write(call, turn.results):
+            return {"error": "clarification_required"}
+        pending.append(replace(prepared, policy=policy))
 
     responses = []
     for prepared in pending:
@@ -143,8 +150,8 @@ builder.add_conditional_edges("tools", lambda s: END if s.get("error") else "mod
 graph = builder.compile()
 
 
-async def run_turn(subject: UUID, message: str, provider: Provider) -> ChatResponse:
-    turn = Turn(subject, provider)
+async def run_turn(subject: UUID, message: str, provider: Provider, policy: Policy) -> ChatResponse:
+    turn = Turn(subject, provider, policy)
     # No checkpointer or external LangSmith traces containing model messages.
     with tracing_context(enabled=False):
         state = await graph.ainvoke({"message": message, "history": []}, context=turn,
@@ -159,8 +166,10 @@ async def run_turn(subject: UUID, message: str, provider: Provider) -> ChatRespo
             answer = describe(latest["tool"], latest["data"])
             if intent.startswith("ASK_") and intent in PROMPTS:
                 answer += "\n" + PROMPTS[intent]
+        elif policy.preferences_changed and intent in ("DONE", "ASK_DETAILS"):
+            answer = "I updated your preferences for this conversation only."
         else:
             answer = PROMPTS.get(intent, PROMPTS["ASK_DETAILS"])
-    return ChatResponse(response=answer, traces=turn.traces, results=turn.results,
+    return ChatResponse(conversation_id=policy.conversation_id, response=answer, traces=turn.traces, results=turn.results,
                         usage=turn.usage, provider_requests=turn.requests,
                         latency_ms=round((monotonic() - turn.started) * 1000), error=error)

@@ -44,7 +44,10 @@ def _check_existing(cart: Cart, user: User):
         require_safe(line.dish, user)
 
 
-def _save(db, cart):
+def _save(db, cart, validate=None):
+    if validate:
+        with db.no_autoflush:
+            validate(db, cart)
     cart.updated_at = func.now()
     invalidate(db, cart.user_id)
     result = basket(cart)
@@ -52,7 +55,7 @@ def _save(db, cart):
     return result
 
 
-def add_item(db: Session, user: User, data: Add):
+def add_item(db: Session, user: User, data: Add, *, validate=None, replace_id=None):
     user = lock_owner(db, user.id)
     dish = db.get(Dish, data.dish_id)
     if not dish:
@@ -63,6 +66,12 @@ def add_item(db: Session, user: User, data: Add):
     if not cart:
         cart = Cart(user_id=user.id)
         db.add(cart)
+    if replace_id:
+        old = next((i for i in cart.items if i.dish_id == replace_id), None)
+        if (not old or old.quantity != data.quantity or old.dish.restaurant_id != dish.restaurant_id
+                or old.dish.spice_level <= dish.spice_level):
+            raise CommerceError("cart_changed", "Check the current cart and select a milder dish")
+        cart.items.remove(old)
     _check_existing(cart, user)
     if cart.items and cart.items[0].dish.restaurant_id != dish.restaurant_id:
         raise CommerceError("restaurant_conflict", "Clear your cart before switching restaurants")
@@ -73,10 +82,10 @@ def add_item(db: Session, user: User, data: Add):
         item.quantity += data.quantity
     else:
         cart.items.append(CartItem(dish_id=dish.id, dish=dish, quantity=data.quantity))
-    return _save(db, cart)
+    return _save(db, cart, validate)
 
 
-def change_item(db: Session, user: User, dish_id: str, data: Change | None):
+def change_item(db: Session, user: User, dish_id: str, data: Change | None, *, validate=None):
     user = lock_owner(db, user.id)
     cart = db.get(Cart, user.id)
     item = next((i for i in cart.items if i.dish_id == dish_id), None) if cart else None
@@ -88,13 +97,13 @@ def change_item(db: Session, user: User, dish_id: str, data: Change | None):
         ensure_open(db.get(Restaurant, item.dish.restaurant_id))
         _check_existing(cart, user)
         item.quantity = data.quantity
-    return _save(db, cart)
+    return _save(db, cart, validate)
 
 
-def clear_cart(db: Session, user: User):
+def clear_cart(db: Session, user: User, *, validate=None):
     lock_owner(db, user.id)
     cart = db.get(Cart, user.id)
     if not cart:
         return basket(None)
     cart.items.clear()
-    return _save(db, cart)
+    return _save(db, cart, validate)
