@@ -1,6 +1,24 @@
 # TWIGGY-GENIE architecture
 
-Only FastAPI liveness and settings are active in Phase 1. The following design is proposed.
+## Implemented: identity and persistence
+
+FastAPI validates inputs with Pydantic and uses a SQLAlchemy session per request.
+PostgreSQL connections use psycopg, bounded pooling, pre-ping and recycling.
+Alembic owns schema changes through a direct connection without pooling;
+application startup never migrates the database.
+
+The users table stores profile fields alongside a UUID and timestamps. Registered
+accounts have unique normalized emails and Argon2id hashes. Evaluation accounts
+have neither credential and use the same authorization rules, without elevated roles.
+Addresses reference the owner UUID; all reads and mutations filter by that owner.
+Request schemas disallow identity changes. Output schemas omit credentials.
+
+Both flows issue expiring HS256 JWTs. The shared token verifier checks signature,
+expiry and subject; authenticated routes resolve the UUID to a persisted user.
+Future MCP requests should reuse this verification and user lookup, never trust
+a caller-supplied user ID. Health remains public and independent of DB availability.
+
+## Proposed: commerce and agent integration
 
     React client → Genie agent → MCP server → Commerce API → PostgreSQL
                         ↓                            ↓

@@ -1,15 +1,37 @@
 from pathlib import Path
 
-from pydantic import PostgresDsn
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import URL, make_url
 
 
-class Settings(BaseSettings):
+class DatabaseSettings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=Path(__file__).resolve().parents[3] / ".env",
-        env_file_encoding="utf-8",
-        extra="ignore",
+        env_file_encoding="utf-8", extra="ignore", hide_input_in_errors=True,
     )
+    database_url: SecretStr
+    migration_database_url: SecretStr | None = None
 
+    def url(self, *, migration: bool = False) -> URL:
+        value = self.migration_database_url if migration else None
+        url = make_url((value or self.database_url).get_secret_value())
+        if url.get_backend_name() != "postgresql":
+            raise ValueError("PostgreSQL required")
+        if migration and "-pooler." in (url.host or ""):
+            raise ValueError("Set MIGRATION_DATABASE_URL to the direct Neon endpoint")
+        return url.set(drivername="postgresql+psycopg")
+
+
+class Settings(DatabaseSettings):
     app_name: str = "TWIGGY-GENIE"
-    database_url: PostgresDsn = "postgresql+psycopg://localhost:5432/twiggy_genie"
+    jwt_secret: SecretStr
+    token_minutes: int = Field(default=60, gt=0, le=1440)
+
+    @field_validator("jwt_secret")
+    @classmethod
+    def check_secret(cls, value: SecretStr) -> SecretStr:
+        secret = value.get_secret_value().strip()
+        if len(secret) < 32 or len(set(secret)) < 10:
+            raise ValueError("Generate JWT_SECRET with secrets.token_urlsafe(32)")
+        return value
