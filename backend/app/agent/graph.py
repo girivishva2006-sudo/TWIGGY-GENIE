@@ -1,0 +1,166 @@
+"""Bounded, non-persistent LangGraph with request-local state and a shared RPM gate."""
+import asyncio
+from collections import deque
+from dataclasses import dataclass, field
+from threading import Lock
+from time import monotonic
+from typing import TypedDict
+from uuid import UUID
+
+import httpx
+from langgraph.graph import END, START, StateGraph
+from langgraph.runtime import Runtime
+from langsmith import tracing_context
+
+from ..core.database import settings
+from ..schemas.agent import ChatResponse, ToolTrace, Usage
+from .provider import Exchange, Provider, ProviderError, Reply
+from .render import ERRORS, PROMPTS, describe
+from .tools import DECLARATIONS, dispatch, for_provider, prepare
+
+
+class RateGate:
+    """Fail fast; no queue, no shared credentials, and retries count as requests."""
+
+    def __init__(self):
+        self.starts = deque()
+        self.lock = Lock()
+
+    def take(self) -> bool:
+        with self.lock:
+            now = monotonic()
+            while self.starts and self.starts[0] <= now - 60:
+                self.starts.popleft()
+            if len(self.starts) >= settings.agent_rpm:
+                return False
+            self.starts.append(now)
+            return True
+
+
+gate = RateGate()
+
+
+@dataclass
+class Turn:
+    subject: UUID
+    provider: Provider
+    started: float = field(default_factory=monotonic)
+    requests: int = 0
+    writes: set[tuple] = field(default_factory=set)
+    traces: list[ToolTrace] = field(default_factory=list)
+    results: list[dict] = field(default_factory=list)
+    usage: Usage | None = None
+
+    def remaining(self):
+        return settings.agent_turn_timeout - (monotonic() - self.started)
+
+
+class State(TypedDict, total=False):
+    message: str
+    history: list[Exchange]
+    reply: Reply
+    error: str
+
+
+async def model(state: State, runtime: Runtime[Turn]):
+    turn = runtime.context
+    if len(state["history"]) >= settings.agent_max_iterations:
+        return {"error": "iteration_limit"}
+    for attempt in range(2):
+        if turn.remaining() <= 0:
+            return {"error": "turn_timeout"}
+        if not gate.take():
+            return {"error": "rate_limited"}
+        turn.requests += 1
+        delay = 1.0
+        try:
+            async with asyncio.timeout(min(settings.agent_request_timeout, turn.remaining())):
+                reply = await turn.provider.generate(state["message"], state["history"], DECLARATIONS)
+        except (TimeoutError, httpx.TimeoutException):
+            error = "provider_timeout"
+        except httpx.TransportError:
+            error = "provider_unavailable"
+        except ProviderError as exc:
+            error = "rate_limited" if exc.status == 429 else "provider_unavailable"
+            if exc.status not in (408, 429, 500, 502, 503, 504):
+                return {"error": error}
+            delay = max(delay, exc.retry_after)
+        except Exception:
+            return {"error": "provider_error"}
+        else:
+            if reply.usage:
+                turn.usage = turn.usage or Usage()
+                turn.usage.input_tokens += reply.usage.input_tokens
+                turn.usage.output_tokens += reply.usage.output_tokens
+                turn.usage.total_tokens += reply.usage.total_tokens
+            return {"reply": reply}
+        if attempt or delay > 5 or delay >= turn.remaining():
+            return {"error": error}
+        await asyncio.sleep(delay)
+
+
+async def tools(state: State, runtime: Runtime[Turn]):
+    turn = runtime.context
+    reply = state["reply"]
+    if len(turn.traces) + len(reply.calls) > settings.agent_max_tools:
+        return {"error": "tool_limit"}
+    seen = {c.id for entry in state["history"] for c in entry.reply.calls if c.id is not None}
+    pending = []
+    writes = turn.writes.copy()
+    for call in reply.calls:
+        if call.id is not None:
+            if call.id in seen:
+                return {"error": "duplicate_call"}
+            seen.add(call.id)
+        prepared = prepare(call, writes)
+        if isinstance(prepared, ToolTrace):
+            turn.traces.append(prepared)
+            return {"error": prepared.code}
+        pending.append(prepared)
+
+    responses = []
+    for prepared in pending:
+        if turn.remaining() <= 0:
+            return {"error": "turn_timeout"}
+        trace, data = await dispatch(turn.subject, prepared)
+        turn.traces.append(trace)
+        if not trace.ok:
+            # Never let a model "fix" a rejection by dropping a restriction or replaying a write.
+            return {"error": trace.code}
+        if prepared.write_key is not None:
+            turn.writes.add(prepared.write_key)
+        turn.results.append({"tool": trace.tool, "data": data})
+        responses.append(for_provider(data))
+    return {"history": [*state["history"], Exchange(reply, responses)]}
+
+
+builder = StateGraph(State, context_schema=Turn)
+builder.add_node("model", model)
+builder.add_node("tools", tools)
+builder.add_edge(START, "model")
+builder.add_conditional_edges("model", lambda s: END if s.get("error") or not s["reply"].calls else "tools")
+builder.add_conditional_edges("tools", lambda s: END if s.get("error") else "model")
+graph = builder.compile()
+
+
+async def run_turn(subject: UUID, message: str, provider: Provider) -> ChatResponse:
+    turn = Turn(subject, provider)
+    # No checkpointer or external LangSmith traces containing model messages.
+    with tracing_context(enabled=False):
+        state = await graph.ainvoke({"message": message, "history": []}, context=turn,
+                                    config={"recursion_limit": 2 * settings.agent_max_iterations + 3})
+    error = state.get("error")
+    if error:
+        answer = ERRORS.get(error, "I stopped this request. Check the results before trying again.")
+    else:
+        intent = state["reply"].text
+        if turn.results:
+            latest = turn.results[-1]
+            answer = describe(latest["tool"], latest["data"])
+            if intent.startswith("ASK_") and intent in PROMPTS:
+                answer += "\n" + PROMPTS[intent]
+        else:
+            answer = PROMPTS.get(intent, PROMPTS["ASK_DETAILS"])
+    return ChatResponse(response=answer, traces=turn.traces, results=turn.results,
+                        usage=turn.usage, provider_requests=turn.requests,
+                        latency_ms=round((monotonic() - turn.started) * 1000), error=error)

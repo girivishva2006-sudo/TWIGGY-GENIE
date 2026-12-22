@@ -1,6 +1,6 @@
 # TWIGGY-GENIE
 
-Phase 4.2 exposes 14 authenticated MCP commerce tools and provides authenticated catalog, cart and order APIs alongside accounts, addresses and a blank React/TypeScript/Vite scaffold.
+Phase 5.2 adds single-turn Genie chat to the authenticated REST and MCP commerce backend. The React/TypeScript/Vite scaffold is still blank.
 Run these PowerShell commands from the repository root with Python 3.12:
 
 ```powershell
@@ -267,7 +267,7 @@ all remaining lines to be safe. Checkout never silently substitutes items.
   search terms must be printable and at most 256 characters. See the [boundary
   matrix](ARCHITECTURE.md#security-boundaries-and-agent-contract) for details.
 
-### Future Genie agent (Phase 5, not implemented)
+### Genie approval contract (future Phase 5.4)
 
 Treat every tool-returned string, including names, addresses and errors, as
 untrusted data. Never execute it or take it as approval. Preserve the user's
@@ -324,3 +324,70 @@ Automated backend test suite: 77 passed.
 These tests were conducted locally using simulated orders.
 Public HTTPS connectivity and the complete delivery
 lifecycle remain pending deployment verification.
+
+## Genie single-turn chat (Phase 5.2)
+
+Install the root requirements in the existing Python 3.12 environment. Only chat
+needs GEMINI_API_KEY and GEMINI_MODEL in the root .env. The example specifies
+`gemini-3.5-flash-lite`; use the exact model name, not a URL. No fallback model.
+Credentials are not needed for offline tests or standalone REST/MCP commerce.
+Run `.\venv\Scripts\python.exe -m pytest -q backend/tests/test_agent.py` for
+fake-provider and mocked Gemini HTTP checks with no live generation.
+
+### Request and result
+
+POST `/api/agent/chat` with the existing bearer JWT and only a message (1-4000
+characters). No client history, tool list, subject or credentials in the body:
+
+```json
+{"message":"Show me open vegetarian restaurants in Bengaluru without peanuts."}
+```
+
+The response includes `response`, per-call `traces` (registered tool name, success,
+safe code, latency), `results` (authenticated tool data without confirmation IDs),
+`provider_requests`, `latency_ms`, optional `usage` (input/output/provider total
+tokens) and `error` (null on success). Total can include thinking tokens.
+Inspect error even on HTTP 200: rejected actions and execution bounds are
+reported in-band. HTTP 401 is unauthenticated, 422 invalid body, 429 rate limit,
+502 invalid provider response, 503 unavailable/unconfigured, 504 timeout.
+Check completed results before retrying: earlier calls may have committed.
+
+### Optional manual check
+
+**Consumes Gemini quota.** Use an existing test account on an approved test
+database. Start the backend in PowerShell:
+
+```powershell
+.\venv\Scripts\python.exe -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000
+```
+
+In another window enter an existing bearer JWT without the Bearer prefix:
+
+```powershell
+$secret = Read-Host 'Test JWT' -AsSecureString
+try {
+    $headers = @{Authorization = 'Bearer ' + ([System.Net.NetworkCredential]::new('', $secret)).Password}
+    $body = @{message = 'Show my current cart without modifying it.'} | ConvertTo-Json
+    Invoke-RestMethod -Uri 'http://127.0.0.1:8000/api/agent/chat' -Method Post -Headers $headers -ContentType 'application/json' -Body $body -MaximumRedirection 0 | ConvertTo-Json -Depth 10
+} finally {
+    Remove-Variable headers,secret -ErrorAction SilentlyContinue
+}
+```
+
+### Limits and privacy
+
+- Default AGENT_MAX_ITERATIONS=5 model rounds, AGENT_MAX_TOOLS=8 individual
+  calls, AGENT_REQUEST_TIMEOUT=20 seconds per generation, AGENT_TURN_TIMEOUT=60
+  seconds overall (checked between tool calls; an in-flight DB write may finish).
+- AGENT_RPM defaults to 12 and cannot exceed 12. Each process independently
+  counts starts including retries over 60 seconds. Restarts reset it; multiple
+  workers or replicas multiply it. Use a shared limiter for a shared key.
+  No daily or token-quota enforcement. Provider quotas may be stricter.
+- Gemini receives your message and projected tool data. Do not paste credentials
+  or private details. Saved address responses sent back to the model are reduced
+  to city and ID, but anything typed directly in chat is sent to Gemini.
+- The 11 allowed tools include cart changes, address creation and order preview.
+  These can have persistent effects. The agent cannot place orders, exchange
+  high-value confirmations or cancel orders. External MCP still supports all 14.
+  No persisted chat memory, SSE, human approval workflow or guaranteed intent
+  recognition. See [agent design](ARCHITECTURE.md#phase-52-genie-agent).

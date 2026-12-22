@@ -15,6 +15,8 @@ from sqlalchemy.pool import StaticPool
 os.environ["DATABASE_URL"] = "postgresql+psycopg://localhost/unused"
 os.environ["JWT_SECRET"] = secrets.token_urlsafe(48)
 os.environ["TOKEN_MINUTES"] = "60"
+os.environ["GEMINI_API_KEY"] = ""
+os.environ["GEMINI_MODEL"] = "gemini-3.5-flash-lite"
 os.environ["MCP_ALLOWED_HOSTS"] = '["localhost:8000"]'
 os.environ["MCP_ALLOWED_ORIGINS"] = '["http://localhost:8000"]'
 

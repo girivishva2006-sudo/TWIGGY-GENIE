@@ -2,7 +2,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from .api import accounts, commerce, health
+from .api import accounts, agent, commerce, health
 from .core.database import settings
 from .mcp import server
 from .services.catalog import CommerceError
@@ -12,6 +12,7 @@ app.include_router(server.router)
 app.include_router(health.router)
 app.include_router(accounts.router)
 app.include_router(commerce.router)
+app.include_router(agent.router)
 
 
 @app.exception_handler(CommerceError)

@@ -20,7 +20,7 @@ MCP uses this same authentication path. Health remains public and independent of
 ## Implemented: commerce
 
 Authenticated FastAPI routes validate transport schemas and delegate to services
-taking the current user and request-scoped session. MCP and future Genie adapters
+taking the current user and request-scoped session. MCP and Genie adapters
 must reuse these services and never infer consent from catalog text. See the
 [route table and setup](README.md#commerce-setup) for migration 0002_commerce,
 offline validation, transactional ID-based seeding and the HTTP contract.
@@ -110,7 +110,7 @@ the task maximum on each new preview. The exchange rotates the single-use ID
 without extending its five-minute lifetime. The profile override defaults false.
 Possession of a valid ID cannot establish human consent. A future agent must
 obtain explicit conversational approval, including any override and extra
-high-value approval. No agent or comprehensive injection defense is included.
+high-value approval. The Phase 5.2 agent blocks these actions instead of implementing conversational consent.
 
 ## Security boundaries and agent contract
 
@@ -140,7 +140,7 @@ all 14 tools for each record and compare text and structured results. Other
 display text is preserved, not scrubbed with keyword lists. Render it as data,
 never concatenate it into privileged instructions or use it to initiate a call.
 
-**Phase 5 obligations.** Only direct, authenticated user intent may authorize
+**Agent obligations (approval pending Phase 5.4).** Only direct, authenticated user intent may authorize
 mutations. Keep credentials out of prompts. Resolve ambiguous IDs, preserve
 the task maximum through re-previews, and obtain new approval after changes.
 Require explicit budget override consent and additional high-value consent;
@@ -151,3 +151,50 @@ no catalog event log: checks observe current values, not an intervening change
 fully reversed before any recheck. SQLite rollback and replay tests do not
 exercise PostgreSQL row locking. Verify competing requests on a dedicated
 non-production PostgreSQL branch before relying on deployment-level behavior.
+
+## Phase 5.2 Genie agent
+
+    JWT /api/agent/chat -> request-local subject and provider
+    LangGraph START -> model -> tools -> model ... -> server renderer
+                           |      |
+                           END    -> MCP registry.execute -> existing services
+
+The compiled graph has no checkpointer. Turn history pairs provider replies and
+ordered structured function results in memory. LangGraph runtime context holds
+the authenticated UUID, injected provider, counters and traces, not model input.
+Authentication releases the lookup session before generation. The in-process
+adapter deliberately avoids HTTP loopback, token forwarding and a second JWT
+lookup. It shares the external MCP registry's validation and executor, not
+the HTTP transport. Each execution reloads the owner in a worker-scoped DB
+session; service guards and transaction boundaries are unchanged.
+
+The provider protocol is injectable. The HTTPX adapter sends native Gemini
+[generateContent](https://ai.google.dev/api/generate-content) requests to the
+configured model, using an API-key header and no redirects or model fallback.
+Each model content object is replayed intact, including thought signatures and
+part order. Each functionResponse matches the call name and optional ID.
+Raw model content, authorization headers and provider errors are not returned
+in traces. LangSmith tracing is disabled around graph invocations. The model
+selects actions and clarification intents. Only server templates populated
+from verified results render commerce facts; arbitrary model prose is not
+trusted. The summary uses the last result; all successful results are returned.
+
+The reviewed allowlist excludes place_order, confirm_high_value_order and
+cancel_order both from declarations and execution. New tools default to denied.
+Input schemas come from MCP, removing unsupported presentation keywords and
+flattening optional fields while retaining enums. Canonical labels plus the
+explicit peanuts -> peanut and milk -> dairy aliases are accepted. Unrecognized
+or ambiguous labels stop execution. The graph preflights each batch against
+strict MCP validators before running it sequentially. Tool text is data, not
+instructions. The model receives no checkout ID. Repeated call IDs and duplicate
+writes of the same kind per dish (or per turn without a dish) are rejected.
+No commerce call is retried. Individual successes commit independently: this
+is not an atomic multi-tool transaction and not cross-request idempotency.
+
+Only generation retries once on transient transport failures, timeout, 408,
+429 or selected 5xx responses, respecting the time budget and short numeric
+Retry-After hints. The process-local gate counts every attempt. Provider
+errors and tool rejections stop the graph. This is not a secure intent parser:
+untrusted text may still influence model choices among allowed operations,
+and constraints missed by the model are not inferred by the API. The three
+blocked actions require future server-controlled approval, not model consent.

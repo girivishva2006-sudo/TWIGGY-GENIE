@@ -178,12 +178,16 @@ def failure(code: str, message: str):
     return result(ErrorResult(error=Failure(code=code, message=message)), failed=True)
 
 
+def validate_arguments(tool: Tool, arguments: dict) -> Input:
+    return tool.inputs.model_validate_json(json.dumps(arguments, allow_nan=False), strict=True)
+
+
 def execute(subject: UUID, name: str, arguments: dict) -> types.CallToolResult:
     tool = TOOLS.get(name)
     if not tool:
         return failure("unknown_tool", "Use tools/list to select a supported tool")
     try:
-        args = tool.inputs.model_validate_json(json.dumps(arguments, allow_nan=False), strict=True)
+        args = validate_arguments(tool, arguments)
     except (ValueError, TypeError, RecursionError):
         return failure("invalid_arguments", "Check required fields and types against tools/list")
     try:
