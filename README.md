@@ -284,3 +284,43 @@ REST and MCP JSON-RPC against SQLite, including all four diets, seven allergens,
 eight injection records, malformed requests, owner isolation, expiry, replay,
 price and availability changes, and transactional rollback. They do not prove
 PostgreSQL lock behavior or test a language model. No live database is needed.
+
+## MCP Inspector Integration Verification
+
+Verified on December 22, 2026 using the official
+MCP Inspector v2.13.0.
+
+- Transport: Streamable HTTP
+- Endpoint: http://127.0.0.1:8000/mcp
+- Protocol version: 2025-11-25
+- Authentication: Per-user Bearer JWT
+- Tool discovery: 14 tools discovered
+
+| Mandatory MCP Tool | Result |
+|---|---|
+| search_restaurants | PASS |
+| get_menu | PASS |
+| add_to_cart | PASS |
+| view_cart | PASS |
+| preview_order | PASS |
+| place_order | PASS |
+| track_order | PASS |
+| cancel_order | PASS |
+
+Additional verified behavior:
+- Vegetarian and declared allergen filtering.
+- Cart persistence across authenticated requests.
+- Exclusion of untrusted restaurant descriptions.
+- Invalid argument rejection.
+- Confirmation-based checkout within budget.
+- Automatic PLACED to ACCEPTED transition.
+- Successful cancellation and terminal state preservation.
+
+All eight mandatory MCP tools passed manual execution
+through an independent MCP client.
+
+Automated backend test suite: 77 passed.
+
+These tests were conducted locally using simulated orders.
+Public HTTPS connectivity and the complete delivery
+lifecycle remain pending deployment verification.
