@@ -8,7 +8,7 @@ from alembic.config import Config
 from alembic.script import ScriptDirectory
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 # Override environment before app import. Never use a live DB in tests.
@@ -18,7 +18,7 @@ os.environ["TOKEN_MINUTES"] = "60"
 os.environ["MCP_ALLOWED_HOSTS"] = '["localhost:8000"]'
 os.environ["MCP_ALLOWED_ORIGINS"] = '["http://localhost:8000"]'
 
-from backend.app.core.database import get_db
+from backend.app.core import database
 from backend.app.main import app
 
 
@@ -39,14 +39,8 @@ def engine():
 
 
 @pytest.fixture
-def client(engine):
-    def isolated_db():
-        with Session(engine, expire_on_commit=False) as session:
-            yield session
-
-    app.dependency_overrides[get_db] = isolated_db
-    try:
-        with TestClient(app) as test_client:
-            yield test_client
-    finally:
-        app.dependency_overrides.pop(get_db)
+def client(engine, monkeypatch):
+    # Both REST authentication and worker-scoped MCP sessions use this isolated factory.
+    monkeypatch.setattr(database, "SessionLocal", sessionmaker(engine, expire_on_commit=False))
+    with TestClient(app) as test_client:
+        yield test_client

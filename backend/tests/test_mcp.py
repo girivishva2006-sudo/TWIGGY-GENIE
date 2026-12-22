@@ -34,7 +34,7 @@ def test_eval_handshake_and_tools(client):
     version = {"MCP-Protocol-Version": result["protocolVersion"]}
     assert post(client, auth, {"jsonrpc": "2.0", "method": "notifications/initialized"},
                 **version).status_code == 202
-    assert post(client, auth, LIST, **version).json()["result"]["tools"] == []
+    assert len(post(client, auth, LIST, **version).json()["result"]["tools"]) == 14
     assert post(client, {}, LIST).status_code == 401
 
 
@@ -43,7 +43,7 @@ def test_regular_login(client):
     assert client.post("/api/auth/signup", json=dict(PROFILE, name="Test", **credentials)).status_code == 201
     auth = bearer(client.post("/api/auth/login", json=credentials))
     assert post(client, auth).status_code == 200
-    assert post(client, auth, LIST).json()["result"]["tools"] == []
+    assert post(client, auth, LIST).json()["result"]["tools"]
 
 
 def test_auth_failures(client):
@@ -99,5 +99,5 @@ def test_concurrent_identity(client, monkeypatch):
         results = [pool.submit(post, client, h, dict(LIST, id=n, params={"user_id": str(uuid4())}))
                    for n, h in enumerate(identities, 1)]
         for result in results:
-            assert result.result().json()["result"]["tools"] == []
+            assert result.result().json()["result"]["tools"]
     assert seen == expected

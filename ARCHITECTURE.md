@@ -20,7 +20,7 @@ MCP uses this same authentication path. Health remains public and independent of
 ## Implemented: commerce
 
 Authenticated FastAPI routes validate transport schemas and delegate to services
-taking the current user and request-scoped session. Future MCP and Genie adapters
+taking the current user and request-scoped session. MCP and future Genie adapters
 must reuse these services and never infer consent from catalog text. See the
 [route table and setup](README.md#commerce-setup) for migration 0002_commerce,
 offline validation, transactional ID-based seeding and the HTTP contract.
@@ -71,14 +71,43 @@ StreamableHTTPSessionManager. Each FastAPI lifespan starts and stops one new
 manager; ASGI lifespan state supplies it to requests. The shared protocol
 registry contains no account state. The SDK handles JSON-RPC negotiation,
 notifications and tools/list. Stateless JSON mode needs neither sticky sessions
-nor a session ID. No commerce tools are registered.
+nor a session ID. The SDK dispatches tools/call to the typed commerce registry.
 
 The REST Current dependency verifies every bearer JWT and resolves its user via
-get_db before dispatch. The session closes through FastAPI dependency teardown.
+get_db before dispatch. The sync endpoint closes the auth session before dispatch to avoid holding two pool slots.
 Only the UUID is added to per-request ASGI state. The SDK carries that HTTP
-request into its task-local request context. Future handlers must use
+request into its task-local request context. Handlers use
 `authenticated_user_id()` inside the handler, not client parameters, metadata
-or cached identity. Open a fresh scoped session for future service work; do not
-share ORM objects between tasks. The transport rejects duplicate credentials,
+or cached identity. ORM objects are never shared between tasks. The transport rejects duplicate credentials,
 untrusted Host and supplied non-allowlisted Origin headers. SDK DNS rebinding
 protection is enabled as a second check. See [local setup](README.md#mcp-streamable-http).
+
+## MCP commerce integration (Phase 4.2)
+
+[Tool reference, argument examples and ordering flow](README.md#mcp-commerce-tools).
+The registry maps Pydantic input/output contracts to catalog, cart, address and
+order services. For example, add_to_cart with `{"dish_id":"D0001","quantity":1}`
+calls the same add_item service as REST. Only search_restaurants, get_menu,
+view_cart and list_addresses are read-only: track_order persists elapsed events.
+No tool calls another network endpoint. Strict Pydantic decoding replaces SDK
+input error echoes. Each output schema permits the projected success object or
+`{"error":{"code":"...","message":"..."}}` with isError true. Unexpected errors
+use internal_error rather than exception strings. Allowlisted restaurant fields
+omit descriptions in search results, previews and high-value exchanges.
+
+The async handler takes only authenticated_user_id() from the request context.
+An AnyIO worker opens a new SessionLocal, reloads the owner, executes the service
+and serializes the result before closing. Existing services own commits. An
+uncommitted change rolls back on close. REST and MCP share address creation,
+owner locking and invalidation. For preview without an address ID, lock before
+selecting a sole saved address or returning address_ambiguous. No saved address
+means address_required except for evaluation users with a known profile center:
+flush a visibly synthetic address in the preview transaction to satisfy the
+existing address foreign key without inventing a residence.
+
+Preview, optional high-value exchange and placement are separate calls. Preserve
+the task maximum on each new preview. The exchange rotates the single-use ID
+without extending its five-minute lifetime. The profile override defaults false.
+Possession of a valid ID cannot establish human consent. A future agent must
+obtain explicit conversational approval, including any override and extra
+high-value approval. No agent or comprehensive injection defense is included.

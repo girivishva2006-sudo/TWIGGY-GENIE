@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from ..core.database import get_db
 from ..core.security import hasher, issue_token, token_subject, verify_password
 from ..models.user import Address, User
+from ..services import addresses as address_service
 from ..services.cart import invalidate, lock_owner
 from ..schemas.accounts import (
     AddressCreate, AddressOut, AddressPatch, Credentials, Evaluation, Patch,
@@ -99,15 +100,12 @@ def edit_profile(user: Current, data: ProfilePatch, db: DB):
 
 @router.get("/addresses", response_model=list[AddressOut])
 def addresses(user: Current, db: DB):
-    return db.scalars(select(Address).where(Address.user_id == user.id).order_by(Address.id)).all()
+    return address_service.list_addresses(db, user)
 
 
 @router.post("/addresses", response_model=AddressOut, status_code=201)
 def add_address(user: Current, data: AddressCreate, db: DB):
-    address = Address(user_id=user.id, **data.model_dump())
-    db.add(address)
-    db.commit()
-    return address
+    return address_service.add_address(db, user, data)
 
 
 def owned_address(address_id: UUID, user: Current, db: DB) -> Address:

@@ -2,6 +2,7 @@
 from contextlib import asynccontextmanager
 from uuid import UUID
 
+from anyio import to_thread
 from fastapi import APIRouter, FastAPI, HTTPException, Request, Response
 from mcp import types
 from mcp.server.lowlevel import Server
@@ -9,11 +10,12 @@ from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.types import Receive, Scope, Send
 
-from ..api.accounts import Current, unauthorized
+from ..api.accounts import DB, Current, unauthorized
 from ..core.database import settings
+from .tools import DEFINITIONS, execute, failure
 
 router = APIRouter(include_in_schema=False)
-protocol = Server(settings.app_name, version="0.4.1")
+protocol = Server(settings.app_name, version="0.4.2")
 
 
 def authenticated_user_id() -> UUID:
@@ -27,7 +29,17 @@ def authenticated_user_id() -> UUID:
 
 @protocol.list_tools()
 async def list_tools() -> list[types.Tool]:
-    return []
+    return DEFINITIONS
+
+
+# Pydantic enforces the published inputs without echoing rejected values in SDK errors.
+@protocol.call_tool(validate_input=False)
+async def call_tool(name: str, arguments: dict) -> types.CallToolResult:
+    try:
+        subject = authenticated_user_id()
+    except (LookupError, RuntimeError):
+        return failure("unauthorized", "Authenticate again")
+    return await to_thread.run_sync(execute, subject, name, arguments)
 
 
 @asynccontextmanager
@@ -53,7 +65,7 @@ class MCPResponse(Response):
 
 
 @router.api_route("/mcp", methods=["POST", "GET", "DELETE", "HEAD", "PUT", "OPTIONS", "PATCH"])
-async def endpoint(request: Request, user: Current):
+def endpoint(request: Request, user: Current, db: DB):
     headers = request.headers
     if len(headers.getlist("authorization")) != 1:
         raise unauthorized()
@@ -67,6 +79,8 @@ async def endpoint(request: Request, user: Current):
         # Stateless JSON transport has no standalone SSE stream or session to end.
         return Response(status_code=405, headers={"Allow": "POST"})
     request.state.mcp_subject = user.id
+    # Release the authentication connection before the worker borrows its own.
+    db.close()
     return MCPResponse()
 
 
