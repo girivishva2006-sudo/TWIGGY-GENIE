@@ -12,7 +12,7 @@ ERRORS = {
     "cart_changed": "The cart changed. Please review your cart before trying again.",
     "constraint_conflict": "That conflicts with your active meal constraints.",
     "clarification_required": "Which exact action and item ID do you want?",
-    "approval_unavailable": "I cannot place, confirm or cancel orders in this phase.",
+    "approval_unavailable": "That action requires a direct request in the secure checkout or cancellation flow.",
     "unsupported_allergen": PROMPTS["ASK_ALLERGEN"],
     "unsafe_dish": "That dish conflicts with your diet or allergens.",
     "maximum_exceeded": "The cart exceeds your maximum budget.",

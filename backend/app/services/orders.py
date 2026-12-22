@@ -79,7 +79,7 @@ def preview_order(db: Session, user: User, data: PreviewRequest, *, validate=Non
     return _issue(db, user, quote, fingerprint, now() + timedelta(minutes=5))
 
 
-def _verified(db, user, data):
+def _verified(db, user, data, *, validate=None):
     user = lock_owner(db, user.id)
     token = db.scalar(select(Confirmation).where(
         Confirmation.id == data.confirmation_id, Confirmation.user_id == user.id,
@@ -93,6 +93,8 @@ def _verified(db, user, data):
             raise CommerceError("expired_confirmation", "Request a new preview")
         if token.fingerprint != fingerprint:
             raise CommerceError("changed_order", "Review changed prices or details in a new preview")
+        if validate:
+            validate(db, cart, quote["eta_minutes"])
     except CommerceError:
         # Under the owner and confirmation locks, retire an observed stale quote
         # permanently. No cart writes have occurred. A restored price cannot revive it.
@@ -102,6 +104,11 @@ def _verified(db, user, data):
     return token, cart, quote
 
 
+def check_preview(db: Session, user: User, data: Confirm, *, validate):
+    """Revalidate a pending decision without rotating or consuming its confirmation."""
+    _verified(db, user, data, validate=validate)
+
+
 def confirm_high_value(db: Session, user: User, data: Confirm):
     token, _, quote = _verified(db, user, data)
     if token.high_verified or quote["total"] <= 2000:
@@ -109,8 +116,8 @@ def confirm_high_value(db: Session, user: User, data: Confirm):
     return _issue(db, user, quote, token.fingerprint, utc(token.expires_at), high_verified=True)
 
 
-def place_order(db: Session, user: User, data: Placement):
-    token, cart, quote = _verified(db, user, data)
+def place_order(db: Session, user: User, data: Placement, *, validate=None):
+    token, cart, quote = _verified(db, user, data, validate=validate)
     if quote["total"] > 2000 and not token.high_verified:
         raise CommerceError("high_value", "Complete the high-value confirmation first")
     if quote["warnings"] and not data.override_budget:

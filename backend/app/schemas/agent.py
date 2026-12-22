@@ -5,6 +5,7 @@ from uuid import UUID
 from pydantic import BaseModel, Field, StringConstraints
 
 from .accounts import Input
+from .commerce import Basket, Delivery
 
 
 class ChatRequest(Input):
@@ -25,7 +26,32 @@ class Usage(BaseModel):
     total_tokens: int = 0
 
 
+class PreviewRestaurant(BaseModel):
+    id: str
+    name: str
+    city: str
+
+
+class ApprovalPreview(Basket):
+    restaurant: PreviewRestaurant
+    delivery: Delivery
+    eta_minutes: int
+    warnings: list[str]
+    max_total: int | None
+    expires_at: datetime
+    requires_high_confirmation: bool
+
+
+class Approval(BaseModel):
+    stage: Literal["awaiting_approval", "awaiting_high_value", "completed", "rejected",
+                   "expired", "invalidated"]
+    required_action: Literal["confirm", "confirm_and_override_budget", "confirm_high_value"] | None = None
+    preview: ApprovalPreview | None = None
+    order_id: UUID | None = None
+
+
 class ChatResponse(BaseModel):
+    approval: Approval | None = None
     conversation_id: UUID
     response: str
     traces: list[ToolTrace]

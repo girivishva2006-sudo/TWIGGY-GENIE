@@ -32,6 +32,7 @@ class Policy:
     replace_id: str | None = None
     another: bool = False
     preferences_changed: bool = False
+    invalidated_checkout: bool = False
 
     def allows_write(self, call, results):
         """A menu result or previous turn is never authorization for a new write."""

@@ -1,6 +1,6 @@
 """Short DB transactions around an unlocked, bounded orchestration turn."""
-import re
 from datetime import UTC, datetime, timedelta
+from time import monotonic
 from uuid import UUID, uuid4
 
 from anyio import to_thread
@@ -9,16 +9,16 @@ from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.exc import SQLAlchemyError
 
 from ..core import database
-from ..models.commerce import Order
 from ..models.conversation import Conversation, Message
-from ..models.user import Address, User
+from ..models.user import User
 from ..schemas.agent import ChatRequest, ChatResponse
 from ..services.cart import view_cart
+from . import approval
 from .context import record_results, resolve
 from .graph import run_turn
 from .memory import Clarify, Memory, Pending, remember, visible
 from .policy import Policy
-from .provider import Call, Provider
+from .provider import Provider
 
 
 def owned(owner, cid):
@@ -36,27 +36,21 @@ def unavailable(db, owner, cid):
 
 
 def delete_conversation(db, owner, cid):
-    removed = db.scalar(delete(Conversation).where(*owned(owner, cid), available()).returning(Conversation.id))
-    if not removed:
+    state = db.scalar(delete(Conversation).where(*owned(owner, cid), available()).returning(Conversation.state))
+    if state is None:
         unavailable(db, owner, cid)
+    if state.get("checkout"):
+        checkout = approval.CheckoutState.model_validate(state["checkout"])
+        if checkout.pending:
+            approval.retire(db, owner, checkout)
     db.commit()
 
 
-def private_reference(db, owner, text):
-    # An order/address UUID may be used for this call only after ownership lookup.
-    # Unknown UUIDs (including checkout capabilities) never reach model or memory.
-    match = re.fullmatch(r"(track|preview)(?: order)?(?: at)?(?: address)? ([0-9a-f-]{36})[.!?]?",
-                         text.casefold())
-    if not match:
-        return None
-    try:
-        key = UUID(match[2])
-    except ValueError:
-        return None
-    model = Order if match[1] == "track" else Address
-    if db.scalar(select(model.id).where(model.id == key, model.user_id == owner)):
-        return (Call("track_order", {"order_id": str(key)}) if model is Order
-                else Call("preview_order", {"address_id": str(key)}))
+def pack(memory, checkout):
+    state = memory.model_dump(mode="json")
+    if checkout:
+        state["checkout"] = checkout.model_dump(mode="json")
+    return state
 
 
 def begin(owner: UUID, data: ChatRequest):
@@ -74,19 +68,54 @@ def begin(owner: UUID, data: ChatRequest):
                                state={}, turn_id=token, reserved_until=until)
             db.add(row)
             db.flush()
-        recent = db.scalars(select(Message).where(Message.conversation_id == row.id)
-                            .order_by(Message.sequence.desc()).limit(6)).all()
-        memory = Memory.model_validate(row.state)
+        state = dict(row.state)
+        private = state.pop("checkout", None)
+        checkout = approval.CheckoutState.model_validate(private) if private else None
+        memory = Memory.model_validate(state)
         user = db.get(User, owner)
         policy = Policy(row.id, token, memory, view_cart(db, user), bool(data.conversation_id), text)
         pending = memory.pending
         original = (memory.hard.model_copy(), memory.preferences.model_copy())
+        cmd = approval.command(data.message, text != data.message, bool(checkout and checkout.pending))
+        unresolved = pending and pending.action == "constraint"
+        if cmd and cmd.kind == "clarify" and text == data.message:
+            # A compound checkout request cannot approve anything. Still retain
+            # explicit limits (e.g. "checkout under INR 500") for the next preview.
+            try:
+                proposed = memory.model_copy(deep=True)
+                remember(text, proposed)
+                # Unrecognized approval language must never relax an existing cap.
+                for field in type(memory.hard).model_fields:
+                    value = getattr(proposed.hard, field)
+                    current = getattr(memory.hard, field)
+                    if value == current:
+                        continue
+                    if field == "allergens" or current is None:
+                        setattr(memory.hard, field, value)
+                    elif field in ("max_total", "max_eta", "max_spice") and value is not None:
+                        setattr(memory.hard, field, min(current, value))
+                    else:
+                        raise Clarify("State the constraint change separately before checkout.", field)
+            except Clarify as exc:
+                if not unresolved:
+                    memory.pending = Pending(action="constraint", question=str(exc), constraint=exc.field)
+                    unresolved = True
+        if cmd and not (unresolved and cmd.kind == "preview"):
+            if not unresolved:
+                memory.pending = None
+            checkout, result = approval.handle(db, owner, policy, checkout, cmd)
+            if unresolved and cmd.kind == "clarify":
+                result.response = memory.pending.question
+            row.state = pack(memory, checkout)
+            return policy, text, result
+
+        # Any intervening turn breaks adjacency to the approval question, even
+        # if a later model reply asks an unrelated yes/no question.
+        if checkout and checkout.pending:
+            checkout = approval.retire(db, owner, checkout)
+            policy.invalidated_checkout = True
         if text != data.message:
-            policy.plan = private_reference(db, owner, data.message)
-            message = text
-            question = None if policy.plan else "Please resend without credentials or private identifiers."
-            if pending and pending.action == "constraint":
-                question = pending.question
+            message, question = text, pending.question
         else:
             try:
                 if pending and pending.action == "constraint" and text.casefold() != "keep existing constraints":
@@ -95,13 +124,15 @@ def begin(owner: UUID, data: ChatRequest):
                     if pending.constraint not in explicit.hard.model_fields_set:
                         raise Clarify(pending.question, pending.constraint)
                 remember(text, memory)
+                recent = db.scalars(select(Message).where(Message.conversation_id == row.id)
+                                    .order_by(Message.sequence.desc()).limit(6)).all()
                 message, question = resolve(db, user, policy, recent)
                 policy.preferences_changed = original != (memory.hard, memory.preferences)
             except Clarify as exc:
                 message, question = text, str(exc)
                 memory.pending = Pending(action="constraint", question=question, constraint=exc.field)
         # Persist hard limits before any commerce write, even if the worker crashes.
-        row.state = memory.model_dump(mode="json")
+        row.state = pack(memory, checkout)
         return policy, message, question
 
 
@@ -109,8 +140,18 @@ def finish(owner, policy, result):
     record_results(policy.memory, result)
     cid = policy.conversation_id
     with database.SessionLocal.begin() as db:
-        saved = db.scalar(update(Conversation).where(*owned(owner, cid), Conversation.turn_id == policy.turn_id)
-                          .values(state=policy.memory.model_dump(mode="json"), turn_id=None,
+        # Arm a prompt only when its visible message is persisted. Preserve the
+        # private receipt even when later turns update ordinary conversation memory.
+        active = (*owned(owner, cid), Conversation.turn_id == policy.turn_id)
+        state = db.scalar(select(Conversation.state).where(*active).with_for_update())
+        if state is None:
+            raise HTTPException(409, "Turn superseded; check history and cart before continuing")
+        private = state.get("checkout")
+        checkout = approval.CheckoutState.model_validate(private) if private else None
+        if checkout and checkout.pending and result.approval:
+            checkout.armed = True
+        saved = db.scalar(update(Conversation).where(*active)
+                          .values(state=pack(policy.memory, checkout), turn_id=None,
                                   reserved_until=None, updated_at=datetime.now(UTC)).returning(Conversation.id))
         if not saved:
             raise HTTPException(409, "Turn superseded; check history and cart before continuing")
@@ -120,14 +161,22 @@ def finish(owner, policy, result):
 
 
 async def converse(owner: UUID, data: ChatRequest, provider: Provider):
+    started = monotonic()
     try:
-        policy, message, question = await to_thread.run_sync(begin, owner, data)
-        if question:
-            result = ChatResponse(conversation_id=policy.conversation_id, response=question, results=[],
+        policy, message, local = await to_thread.run_sync(begin, owner, data)
+        if isinstance(local, ChatResponse):
+            result = local
+        elif local:
+            result = ChatResponse(conversation_id=policy.conversation_id, response=local, results=[],
                                   traces=[], usage=None, provider_requests=0, latency_ms=0)
         else:
             result = await run_turn(owner, message, provider, policy)
+        if policy.invalidated_checkout:
+            result.approval = approval.Approval(stage="invalidated")
         await to_thread.run_sync(finish, owner, policy, result)
+        if local:
+            result.latency_ms = round((monotonic() - started) * 1000)
         return result
     except SQLAlchemyError:
-        raise HTTPException(503, "Conversation storage unavailable; check cart before retrying") from None
+        raise HTTPException(503, "Conversation storage unavailable; check orders and cart before continuing. "
+                                 "Do not repeat approval.") from None

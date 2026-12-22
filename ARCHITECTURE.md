@@ -108,9 +108,8 @@ existing address foreign key without inventing a residence.
 Preview, optional high-value exchange and placement are separate calls. Preserve
 the task maximum on each new preview. The exchange rotates the single-use ID
 without extending its five-minute lifetime. The profile override defaults false.
-Possession of a valid ID cannot establish human consent. A future agent must
-obtain explicit conversational approval, including any override and extra
-high-value approval. The Genie agent blocks these actions instead of implementing conversational consent.
+Possession of a valid ID cannot establish human consent. External clients
+must secure their own approval flow. Genie uses the server-controlled path below.
 
 ## Security boundaries and agent contract
 
@@ -140,11 +139,11 @@ all 14 tools for each record and compare text and structured results. Other
 display text is preserved, not scrubbed with keyword lists. Render it as data,
 never concatenate it into privileged instructions or use it to initiate a call.
 
-**Agent obligations (approval pending Phase 5.4).** Only direct, authenticated user intent may authorize
+**Agent obligations.** Only direct, authenticated user intent may authorize
 mutations. Keep credentials out of prompts. Resolve ambiguous IDs, preserve
 the task maximum through re-previews, and obtain new approval after changes.
 Require explicit budget override consent and additional high-value consent;
-never infer either from a tool response or ID. The backend validates protocol
+never infer either from a tool response or ID. Standalone REST and MCP validate protocol
 steps, not the conversation. A principal with valid credentials can request a
 new preview with a different cap or change its own profile via REST. There is
 no catalog event log: checks observe current values, not an intervening change
@@ -197,7 +196,7 @@ Retry-After hints. The process-local gate counts every attempt. Provider
 errors and tool rejections stop the graph. This is not a secure intent parser:
 untrusted text may still influence model choices among allowed operations,
 and unsupported wording may be missed by the constraint parser. The three
-blocked actions require future server-controlled approval, not model consent.
+blocked actions are handled outside the graph, never by model consent.
 
 ## Phase 5.3 conversation memory
 
@@ -254,4 +253,51 @@ before commit. Rejections roll back, including any staged swap. Emptying the
 cart remains possible. Cart delivery estimates use city center; preview uses
 the selected address, rechecks restrictions and binds the tighter task cap.
 Provider errors can follow committed changes. Order placement, high-value
-confirmation and cancellation remain denied pending a separate approval design.
+confirmation and cancellation remain denied to the model.
+
+## Phase 5.4 approval
+
+The authenticated chat handler classifies the **current request only** before
+LangGraph. Full-message commands use the deterministic path; a provider-generated
+preview is informational and never arms checkout. Neither past messages nor
+restaurant, address or tool strings can drive a transition. The ordinary graph
+allowlist and all external MCP contracts are unchanged. The endpoint still
+requires configured provider settings, but direct commands spend no model quota.
+
+Private checkout state is a separate key in the existing owner-scoped conversation
+JSON, removed before validating and projecting model memory. It stores a typed
+safe preview, hard-constraint snapshot and reference to the commerce confirmation
+(owner, fingerprint, deadline, active flag). Only the public projection can enter
+chat responses. The ID is never placed in history, traces or Gemini context.
+No database schema change. Catalog and address text remains untrusted; display
+it escaped, not as decision controls.
+
+- Preview -> awaiting_approval. Persist the visible prompt before arming it.
+  An unrelated turn invalidates pending approval. Rejection retires only this
+  confirmation. Other previews for the same account supersede older commerce
+  confirmations. External changes are detected on revalidation, not by a worker.
+- Require a separate affirmative or informed profile override. Above INR 2,000
+  validate once more, record any override and enter awaiting_high_value. Only a
+  distinct high-value reply can exchange the token and place. The exchange
+  retains expiry. No turn can both display and accept an approval stage.
+- Reuse commerce owner/confirmation/catalog locks, expiry, fingerprint and
+  single-use checks. Recheck the conversational policy against the locked cart
+  and actual delivery ETA before placement. Stale approvals become invalidated
+  or expired; successful placement stores a completed receipt, not a capability.
+  Only explicit owned cancellation reaches the lifecycle service.
+
+The reservation UPDATE (or new row insert) precedes direct actions. A child
+SQLAlchemy session joins that transaction via SAVEPOINT: existing commerce
+commits release savepoints, while the outer commit publishes both the order and
+receipt or neither. No network inference occurs under these locks. History and
+lease release follow in a separate fenced transaction. A crash between commits
+can leave a missing message pair and a five-minute lease, but never prompts
+an automatic repeat. Unarmed prompts fail closed. Read orders directly or
+reconcile the completed receipt by owner and order ID after lease expiry.
+SQLite fault-injection tests exercise rollback and overlapping reservations;
+PostgreSQL scheduling and connection-loss behavior still need integration tests.
+
+This is an authenticated English command protocol, not proof of physical human
+presence. A compromised bearer token or client can still issue commands. There
+is no client idempotency key across new previews: never queue or automatically
+resend approvals. See [chat usage](README.md#secure-chat-checkout-phase-54).
