@@ -27,6 +27,15 @@ class Settings(DatabaseSettings):
     app_name: str = "TWIGGY-GENIE"
     jwt_secret: SecretStr
     token_minutes: int = Field(default=60, gt=0, le=1440)
+    mcp_allowed_hosts: list[str] = ["127.0.0.1:8000", "localhost:8000"]
+    mcp_allowed_origins: list[str] = ["http://127.0.0.1:8000", "http://localhost:8000"]
+
+    @field_validator("mcp_allowed_hosts", "mcp_allowed_origins")
+    @classmethod
+    def exact_entries(cls, entries: list[str]) -> list[str]:
+        if any(not item.strip() or "*" in item or item.lower() == "null" for item in entries):
+            raise ValueError("MCP requires explicit host and origin values")
+        return entries
 
     @field_validator("jwt_secret")
     @classmethod

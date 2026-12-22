@@ -3,10 +3,12 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from .api import accounts, commerce, health
-from .services.catalog import CommerceError
 from .core.database import settings
+from .mcp import server
+from .services.catalog import CommerceError
 
-app = FastAPI(title=settings.app_name)
+app = FastAPI(title=settings.app_name, lifespan=server.lifespan)
+app.include_router(server.router)
 app.include_router(health.router)
 app.include_router(accounts.router)
 app.include_router(commerce.router)

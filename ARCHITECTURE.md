@@ -15,8 +15,7 @@ Request schemas disallow identity changes. Output schemas omit credentials.
 
 Both flows issue expiring HS256 JWTs. The shared token verifier checks signature,
 expiry and subject; authenticated routes resolve the UUID to a persisted user.
-Future MCP requests should reuse this verification and user lookup, never trust
-a caller-supplied user ID. Health remains public and independent of DB availability.
+MCP uses this same authentication path. Health remains public and independent of DB availability.
 
 ## Implemented: commerce
 
@@ -64,3 +63,22 @@ No traffic or road routing. Times are simulated, not guarantees.
 SQLite tests exercise migrations and sequential replay, not PostgreSQL locks.
 Before production, race two independent PostgreSQL sessions with one approval
 on an isolated branch and verify one order, one rejection and one cart clear.
+
+## Implemented: MCP transport (Phase 4.1)
+
+FastAPI routes exactly `/mcp` to the official SDK's low-level Server through a
+StreamableHTTPSessionManager. Each FastAPI lifespan starts and stops one new
+manager; ASGI lifespan state supplies it to requests. The shared protocol
+registry contains no account state. The SDK handles JSON-RPC negotiation,
+notifications and tools/list. Stateless JSON mode needs neither sticky sessions
+nor a session ID. No commerce tools are registered.
+
+The REST Current dependency verifies every bearer JWT and resolves its user via
+get_db before dispatch. The session closes through FastAPI dependency teardown.
+Only the UUID is added to per-request ASGI state. The SDK carries that HTTP
+request into its task-local request context. Future handlers must use
+`authenticated_user_id()` inside the handler, not client parameters, metadata
+or cached identity. Open a fresh scoped session for future service work; do not
+share ORM objects between tasks. The transport rejects duplicate credentials,
+untrusted Host and supplied non-allowlisted Origin headers. SDK DNS rebinding
+protection is enabled as a second check. See [local setup](README.md#mcp-streamable-http).

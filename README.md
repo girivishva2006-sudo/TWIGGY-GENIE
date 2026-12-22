@@ -1,6 +1,6 @@
 # TWIGGY-GENIE
 
-Phase 3 provides authenticated catalog, cart and order APIs alongside accounts, addresses and a blank React/TypeScript/Vite scaffold.
+Phase 4.1 adds authenticated MCP transport and provides authenticated catalog, cart and order APIs alongside accounts, addresses and a blank React/TypeScript/Vite scaffold.
 Run these PowerShell commands from the repository root with Python 3.12:
 
 ```powershell
@@ -132,3 +132,46 @@ npm.cmd --prefix frontend run dev
 ```
 
 The page is intentionally blank. See [architecture](ARCHITECTURE.md) for future responsibilities.
+
+## MCP Streamable HTTP
+
+Use the official Python SDK 1.30.0 at exactly `POST /mcp` with the same bearer
+JWT as REST (login or evaluation). Each request is authenticated independently.
+Stateless JSON responses; no session ID, standalone SSE GET or DELETE session.
+This is a pre-issued bearer-token service, not an OAuth discovery provider.
+No commerce tools yet. Missing or invalid credentials return 401 with a Bearer
+challenge. Untrusted Origin returns 403; untrusted Host returns 421.
+
+Run `.\venv\Scripts\python.exe -m pytest -q backend/tests/test_mcp.py` for isolated
+checks. For manual verification start Uvicorn with lifespan enabled (default):
+`.\venv\Scripts\python.exe -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000`.
+In another PowerShell window, use an existing login or evaluation JWT for the
+configured database. The following does not create users or print the JWT:
+
+```powershell
+$uri = 'http://127.0.0.1:8000/mcp'
+$secret = Read-Host 'Bearer JWT only' -AsSecureString
+try {
+    $headers = @{
+        Authorization = 'Bearer ' + ([System.Net.NetworkCredential]::new('', $secret)).Password
+        Accept = 'application/json, text/event-stream'
+    }
+    $rpc = @{ Uri = $uri; Method = 'Post'; Headers = $headers; ContentType = 'application/json' }
+    $init = Invoke-RestMethod @rpc -Body '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"local","version":"1"}}}'
+    $init.result | ConvertTo-Json -Depth 6
+    $headers['MCP-Protocol-Version'] = $init.result.protocolVersion
+    Invoke-RestMethod @rpc -Body '{"jsonrpc":"2.0","method":"notifications/initialized"}' | Out-Null
+    Invoke-RestMethod @rpc -Body '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' | ConvertTo-Json -Depth 6
+} finally {
+    Remove-Variable headers,rpc,secret -ErrorAction SilentlyContinue
+}
+```
+
+Expect negotiated capabilities including tools and an empty tools array.
+For deployment use HTTPS, trusted proxies that preserve the intended Host and
+Origin, and exact JSON arrays in MCP_ALLOWED_HOSTS (host[:port]) and
+MCP_ALLOWED_ORIGINS (scheme://host[:port], no trailing slash). Defaults allow
+only localhost and 127.0.0.1 on port 8000. Non-browser requests may omit Origin.
+Do not enable wildcard CORS. Redact Authorization and request bodies from logs;
+apply request timeouts, size limits and rate limits at the proxy, especially for
+the public evaluation token endpoint. Never send tokens in URLs.
