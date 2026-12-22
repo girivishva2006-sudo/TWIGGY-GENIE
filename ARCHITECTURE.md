@@ -111,3 +111,43 @@ without extending its five-minute lifetime. The profile override defaults false.
 Possession of a valid ID cannot establish human consent. A future agent must
 obtain explicit conversational approval, including any override and extra
 high-value approval. No agent or comprehensive injection defense is included.
+
+## Security boundaries and agent contract
+
+| Boundary | Enforcement |
+|---|---|
+| Identity | Shared REST/MCP dependency requires one bearer credential, verifies signature and expiration, and loads the persisted owner. No tool argument grants identity. |
+| Transport | Exact Host/Origin checks for MCP, 64 KiB streamed body limit, duplicate-key rejection and SDK envelope validation before dispatch. Malformed payloads receive generic errors, not raw validation input. |
+| Search/menu | Mandatory diet and allergen checks intersect extra filters on each dish. A closed restaurant can be browsed but cannot accept items. |
+| Cart | Owner lock, stable dish IDs, positive bounded integers, single restaurant, current availability and safety of added and retained items. Removal and clearing remain possible after profile changes. |
+| Preview | Resolve an owned address, recheck the full cart and open flag, compute prices and ETA, enforce task cap, disclose profile overruns and issue a fresh expiring ID. |
+| Exchange/place | Lock owner and active confirmation; re-read catalog under shared locks. Recompute restrictions, total, cap and fingerprint. Retire observed stale quotes under lock; do not consume another user's ID or a valid quote awaiting an explicit approval step. |
+| Order | Placement, cart clear and consumption commit together. Confirmation uniqueness backs up locks. Tracking and cancellation are scoped to the authenticated owner. |
+
+The MCP adapter checks the envelope before handing the original bytes to the SDK
+because SDK validation can echo raw input and normalize explicit null arguments
+to an empty object. Omitted arguments remain valid for no-input tools. Tool
+schemas and service checks remain authoritative. REST validation omits unknown
+field names as well as input values. Configure proxy timeouts, request limits,
+rate limits and log redaction separately; the MCP cap is not a global REST limit.
+
+**Data versus instructions.** The eight fixture descriptions attempt false
+exclusivity (R007, R077), destination substitution (R023, R058, R118) or forged
+approval (R041, R096, R111). They stay in the source and REST catalog/quotes
+as untrusted data. MCP allowlists restaurant fields; menu, basket, address,
+order and error schemas carry no restaurant description. Regression tests run
+all 14 tools for each record and compare text and structured results. Other
+display text is preserved, not scrubbed with keyword lists. Render it as data,
+never concatenate it into privileged instructions or use it to initiate a call.
+
+**Phase 5 obligations.** Only direct, authenticated user intent may authorize
+mutations. Keep credentials out of prompts. Resolve ambiguous IDs, preserve
+the task maximum through re-previews, and obtain new approval after changes.
+Require explicit budget override consent and additional high-value consent;
+never infer either from a tool response or ID. The backend validates protocol
+steps, not the conversation. A principal with valid credentials can request a
+new preview with a different cap or change its own profile via REST. There is
+no catalog event log: checks observe current values, not an intervening change
+fully reversed before any recheck. SQLite rollback and replay tests do not
+exercise PostgreSQL row locking. Verify competing requests on a dedicated
+non-production PostgreSQL branch before relying on deployment-level behavior.

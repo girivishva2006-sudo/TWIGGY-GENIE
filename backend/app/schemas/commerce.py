@@ -2,9 +2,9 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictBool, model_validator
 
-from .accounts import Allergens, Budget, City, Diet, Input, Latitude, Longitude
+from .accounts import Allergens, Budget, City, Diet, Input, Latitude, Longitude, clean
 
 Quantity = Annotated[int, Field(strict=True, ge=1, le=50)]
 DishID = Annotated[str, Field(pattern=r"^D[0-9]{4}$")]
@@ -45,10 +45,13 @@ class DishData(Source):
     rating: Rating
 
 
+SearchText = Annotated[str, Field(max_length=256), AfterValidator(clean)]
+
+
 class Filters(Input):
     city: City | None = None
-    name: str | None = None
-    cuisine: str | None = None
+    name: SearchText | None = None
+    cuisine: SearchText | None = None
     diet: Diet | None = None
     allergens: Allergens = Field(default_factory=list)
     min_price: int = Field(default=0, ge=0)

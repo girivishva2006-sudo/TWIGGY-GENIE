@@ -85,11 +85,18 @@ def _verified(db, user, data):
     ).with_for_update())
     if not token or not token.address_id:
         raise CommerceError("invalid_confirmation", "Request a new preview")
-    cart, quote, fingerprint = _quote(db, user, token.address_id, token.max_total)
-    if utc(token.expires_at) <= now():
-        raise CommerceError("expired_confirmation", "Request a new preview")
-    if token.fingerprint != fingerprint:
-        raise CommerceError("changed_order", "Review changed prices or details in a new preview")
+    try:
+        cart, quote, fingerprint = _quote(db, user, token.address_id, token.max_total)
+        if utc(token.expires_at) <= now():
+            raise CommerceError("expired_confirmation", "Request a new preview")
+        if token.fingerprint != fingerprint:
+            raise CommerceError("changed_order", "Review changed prices or details in a new preview")
+    except CommerceError:
+        # Under the owner and confirmation locks, retire an observed stale quote
+        # permanently. No cart writes have occurred. A restored price cannot revive it.
+        token.active = False
+        db.commit()
+        raise
     return token, cart, quote
 
 

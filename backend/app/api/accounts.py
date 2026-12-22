@@ -2,7 +2,7 @@ from typing import Annotated
 from uuid import UUID
 
 import jwt
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -27,12 +27,12 @@ def unauthorized() -> HTTPException:
     return HTTPException(401, "Invalid credentials", headers={"WWW-Authenticate": "Bearer"})
 
 
-def current_user(db: DB, bearer: Bearer) -> User:
-    if not bearer:
+def current_user(request: Request, db: DB, bearer: Bearer) -> User:
+    if not bearer or len(request.headers.getlist("authorization")) != 1:
         raise unauthorized()
     try:
         subject = token_subject(bearer.credentials)
-    except (jwt.InvalidTokenError, ValueError, TypeError, AttributeError):
+    except (jwt.InvalidTokenError, ValueError, TypeError, AttributeError, OverflowError, RecursionError):
         raise unauthorized() from None
     user = db.get(User, subject)
     if user is None:

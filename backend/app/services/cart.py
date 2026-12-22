@@ -38,6 +38,12 @@ def ensure_open(restaurant: Restaurant):
         raise CommerceError("closed", "Restaurant closed; choose another restaurant")
 
 
+def _check_existing(cart: Cart, user: User):
+    # A profile change can make an untouched line unsafe. Removal must still work.
+    for line in cart.items:
+        require_safe(line.dish, user)
+
+
 def _save(db, cart):
     cart.updated_at = func.now()
     invalidate(db, cart.user_id)
@@ -57,6 +63,7 @@ def add_item(db: Session, user: User, data: Add):
     if not cart:
         cart = Cart(user_id=user.id)
         db.add(cart)
+    _check_existing(cart, user)
     if cart.items and cart.items[0].dish.restaurant_id != dish.restaurant_id:
         raise CommerceError("restaurant_conflict", "Clear your cart before switching restaurants")
     item = next((i for i in cart.items if i.dish_id == dish.id), None)
@@ -79,7 +86,7 @@ def change_item(db: Session, user: User, dish_id: str, data: Change | None):
         cart.items.remove(item)
     else:
         ensure_open(db.get(Restaurant, item.dish.restaurant_id))
-        require_safe(item.dish, user)
+        _check_existing(cart, user)
         item.quantity = data.quantity
     return _save(db, cart)
 

@@ -1,4 +1,5 @@
 """Authenticated, stateless Streamable HTTP adapter for the official MCP SDK."""
+import json
 from contextlib import asynccontextmanager
 from uuid import UUID
 
@@ -8,11 +9,14 @@ from mcp import types
 from mcp.server.lowlevel import Server
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.server.transport_security import TransportSecuritySettings
+from starlette.responses import JSONResponse
 from starlette.types import Receive, Scope, Send
 
-from ..api.accounts import DB, Current, unauthorized
+from ..api.accounts import DB, Current
 from ..core.database import settings
 from .tools import DEFINITIONS, execute, failure
+
+MAX_RPC_BYTES = 64 * 1024
 
 router = APIRouter(include_in_schema=False)
 protocol = Server(settings.app_name, version="0.4.2")
@@ -51,24 +55,64 @@ async def lifespan(app: FastAPI):
     )
     manager = StreamableHTTPSessionManager(
         app=protocol, stateless=True, json_response=True, security_settings=security,
+        max_request_body_size=MAX_RPC_BYTES,
     )
     async with manager.run():
         yield {"mcp_manager": manager}
 
 
+def _unique_object(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("Duplicate JSON keys")
+    return fields
+
+
+def _validate_envelope(body: bytearray):
+    # The SDK can reflect rejected inputs in validation errors and normalizes
+    # null arguments to {}. Do not let ambiguous calls reach mutating handlers.
+    raw = json.loads(body.decode("utf-8"), object_pairs_hook=_unique_object)
+    message = types.JSONRPCMessage.model_validate(raw).root
+    if getattr(message, "method", None) == "tools/call":
+        if not isinstance(message, types.JSONRPCRequest) or message.model_extra:
+            raise ValueError("Invalid tool request")
+        params = types.CallToolRequestParams.model_validate(message.params)
+        if params.model_extra or ("arguments" in params.model_fields_set and params.arguments is None):
+            raise ValueError("Invalid tool parameters")
+
+
 class MCPResponse(Response):
-    """Let the SDK own ASGI receive/send without a second router or body parser."""
+    """Bound the body before validation, then give the original bytes to the SDK."""
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send):
         manager: StreamableHTTPSessionManager = scope["state"]["mcp_manager"]
-        await manager.handle_request(scope, receive, send)
+        body = bytearray()
+        async for chunk in Request(scope, receive).stream():
+            if len(body) + len(chunk) > MAX_RPC_BYTES:
+                return await Response(status_code=413)(scope, receive, send)
+            body.extend(chunk)
+
+        try:
+            _validate_envelope(body)
+        except (ValueError, RecursionError, OverflowError) as exc:
+            parse_error = isinstance(exc, (json.JSONDecodeError, UnicodeDecodeError))
+            error = {"code": -32700 if parse_error else -32600, "message": "Invalid MCP request"}
+            response = JSONResponse({"jsonrpc": "2.0", "id": None, "error": error}, status_code=400)
+            return await response(scope, receive, send)
+
+        async def replay():
+            nonlocal body
+            if body is None:
+                return await receive()
+            data, body = bytes(body), None
+            return {"type": "http.request", "body": data, "more_body": False}
+
+        await manager.handle_request(scope, replay, send)
 
 
 @router.api_route("/mcp", methods=["POST", "GET", "DELETE", "HEAD", "PUT", "OPTIONS", "PATCH"])
 def endpoint(request: Request, user: Current, db: DB):
     headers = request.headers
-    if len(headers.getlist("authorization")) != 1:
-        raise unauthorized()
     hosts = headers.getlist("host")
     if len(hosts) != 1 or hosts[0] not in settings.mcp_allowed_hosts:
         raise HTTPException(421, "Invalid Host")
