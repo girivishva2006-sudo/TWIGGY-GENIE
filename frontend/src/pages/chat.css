@@ -26,8 +26,10 @@
 .composer button { background:var(--color-dark-olive); color:white; border-radius:50%; padding:.75rem }
 .composer button:disabled { cursor:not-allowed }
 @media(max-width:900px) {
-  .chat-shell { grid-template-rows:auto minmax(0,1fr); grid-template-columns:minmax(0,1fr) }
-  .chat-shell .sidebar nav.expanded { height:calc(100dvh - 74px); overflow:auto }
+  .chat-shell .sidebar { min-height:max-content; grid-row:1 }
+  .chat-shell .workspace { grid-row:2; overflow:hidden }
+  .chat-shell { grid-template-rows:max-content minmax(0,1fr); grid-template-columns:minmax(0,1fr) }
+  .chat-shell .sidebar nav.expanded { height:calc(100dvh - 100%); overflow:auto }
   .chat-shell nav .threads { min-height:8rem }
 }
 @media(max-width:720px) {
@@ -71,3 +73,20 @@
   .workspace:has(.cart.expanded) :is(.chat,.bag-toggle) { display:none }
   .bag-close { display:grid; place-items:center }
 }
+
+
+.chat-shell,.mcp-guide { scrollbar-width:thin; scrollbar-color:var(--color-chocolate) transparent }
+.chat-shell .sidebar { scrollbar-color:var(--color-beige) transparent }
+.threads,.transcript,.cart,.mcp-guide { scrollbar-width:thin; overscroll-behavior:contain }
+.chat-shell :focus-visible,.mcp-guide :focus-visible { outline:3px solid var(--color-dark-rust); outline-offset:2px }
+.chat-shell .sidebar :focus-visible { outline-color:var(--color-ivory); outline-offset:-3px }
+.chat-shell :is(.transcript,.cart):focus-visible { outline-offset:-4px }
+.sidebar nav>button:not(:last-child) { margin-top:0 }
+.mcp-guide { margin:auto; padding:clamp(1.25rem,4vw,2rem); border-radius:1.4rem; max-height:85dvh; width:min(92vw,32rem); color:var(--color-dark-chocolate); background:var(--color-ivory); overflow-wrap:anywhere }
+.mcp-guide::backdrop { background:#43291f88 }
+.mcp-guide h2 { font-size:2rem }
+.mcp-guide>*+* { margin-top:1rem }
+.mcp-guide>code { display:block; padding:.8rem; background:var(--color-beige); border-radius:.6rem; user-select:all }
+.mcp-guide code { font: .88rem var(--font-mono) }
+.mcp-guide li { margin-top:.45rem }
+.mcp-guide summary { font-weight:650; color:var(--color-dark-olive) }

@@ -116,17 +116,26 @@ def resolve(db, user, policy, recent):
     elif text in ("clear cart", "clear my cart", "clear the cart", "empty my cart"):
         policy.plan = Call("clear_cart", {})
     elif (text.startswith("add ") and "address" not in text
-          and (policy.resumed or not re.search(r"\bd\d{4}\b", text))):
+          and (policy.resumed or not re.search(r"\bd\d{4}\b", text)
+               or re.search(r"\(d\d{4}\)", text)
+               or re.match(r"add \S+ (?:of )?d\d{4}\b", text))):
         target = re.sub(r" to (?:the |my )?cart$", "", text[4:]).removeprefix("the ")
         quantity = 1
         number, _, rest = target.partition(" ")
         if number in NUMBERS or re.fullmatch(r"[0-9]{1,2}", number):
             quantity = NUMBERS.index(number) if number in NUMBERS else int(number)
-            target = rest
+            target = rest.removeprefix("of ")
         if not 1 <= quantity <= 50 or re.match(r"[+\-\d]", target):
             return message, "What whole quantity from 1 to 50 should I add?"
-        if re.fullmatch(r"d\d{4}", target):
+        if named := re.fullmatch(r"(.+) \((d\d{4})\)", target):
+            dish = db.get(Dish, named[2].upper())
+            if not dish or dish.name.casefold() != named[1]:
+                return message, "The dish name and ID don't match. Which dish ID should I add?"
+            choices = [dish.id]
+        elif re.fullmatch(r"d\d{4}", target):
             choices = [target.upper()]
+        elif re.search(r"\bd\d{4}\b", target):
+            return message, "Please specify one dish ID and a whole quantity from 1 to 50."
         elif target in ("it", "that", "that one"):
             choices = mem.dishes
         else:

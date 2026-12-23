@@ -180,6 +180,8 @@ export function useChat() {
               if (data.type === 'error' && !data.result) throw new ApiError(failures.get(data.code) ?? 'The request was interrupted.')
               content = data.result!.response
               const approval = data.result!.approval
+              if (data.type === 'completed' && approval && command &&
+                (isApproval(draft) || draft.trim().toLowerCase() === 'no')) write('')
               setCommerce(old => ({ ...old, approval }))
               if (data.type === 'error') setError(failures.get(data.code) ?? 'Genie could not complete that request.')
               render()

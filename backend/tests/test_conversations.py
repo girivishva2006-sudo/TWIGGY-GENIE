@@ -335,3 +335,26 @@ def test_no_casual_diet_or_allergen_inference():
     assert memory.hard.diet is None and not memory.hard.allergens
     remember("I have a peanut allergy and avoid dairy", memory)
     assert memory.hard.allergens == ["dairy", "peanut"]
+
+
+
+@pytest.mark.parametrize("request_text, quantity", [
+    ("Add one Rava Upma (D0003) to my cart.", 1),
+    ("Add 6 of D0003 to my cart.", 6),
+])
+def test_explicit_dish_quantity(chat, client, request_text, quantity):
+    cid = chat("Budget 5000")["conversation_id"]
+    for turn in (None, cid):
+        result = chat(request_text, cid=turn)
+        assert not result["error"] and not result["provider_requests"]
+        items = client.get("/api/cart", headers=chat.auth).json()["items"]
+        assert [(i["dish_id"], i["quantity"]) for i in items] == [("D0003", quantity)]
+        client.delete("/api/cart", headers=chat.auth)
+
+
+def test_explicit_dish_rejects_conflicts(chat, client):
+    cid = chat("Budget 100")["conversation_id"]
+    for target in ("51 of D0003", "one Dosa (D0003)", "2 of D0003 or D0001"):
+        assert not chat(f"Add {target} to my cart.", cid=cid)["traces"]
+    assert chat("Add 6 of D0003 to my cart.", cid=cid)["error"] == "maximum_exceeded"
+    assert not client.get("/api/cart", headers=chat.auth).json()["items"]

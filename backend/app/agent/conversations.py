@@ -195,8 +195,18 @@ def finish(owner, policy, result):
         if not saved:
             raise HTTPException(409, "Turn superseded; check history and cart before continuing")
         last = db.scalar(select(func.max(Message.sequence)).where(Message.conversation_id == cid)) or 0
-        for n, (role, content) in enumerate([("user", policy.message), ("assistant", result.response)], 1):
-            db.add(Message(conversation_id=cid, sequence=last + n, role=role, content=visible(content)))
+        reply = visible(result.response)
+        # Only the committed order's public UUID may appear in a placement receipt.
+        if checkout and checkout.public.stage == "completed" and checkout.public.order_id:
+            order_id = checkout.public.order_id
+            for entry in result.results:
+                if entry["tool"] == "place_order" and entry["data"]["id"] == str(order_id):
+                    data = entry["data"]
+                    receipt = f"Order {order_id}: {data['status']}. Total: INR {data['total']}."
+                    if result.response == receipt:
+                        reply = receipt
+        for n, (role, content) in enumerate([("user", visible(policy.message)), ("assistant", reply)], 1):
+            db.add(Message(conversation_id=cid, sequence=last + n, role=role, content=content))
 
 
 async def converse(owner: UUID, data: ChatRequest, provider: Provider, events: Progress | None = None):

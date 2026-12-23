@@ -1,3 +1,4 @@
+import { McpConnection } from '../components/McpConnection'
 import { Cart } from './Cart'
 import { useEffect, useRef } from 'react'
 import { NavLink, Outlet } from 'react-router'
@@ -15,6 +16,7 @@ function Sidebar({ chat }: { chat?: Chat }) {
     <div className="flex justify-between items-center"><Brand/>{toggle}</div>
     <nav aria-label="Account" className={open ? 'expanded' : ''}>
       <NavLink to="/profile" onClick={close}><UserRound/> My profile</NavLink>
+      <McpConnection tools={Array.from(toolNames.keys())}/>
       {chat ? <>
         <button disabled={!!chat.status} onClick={() => { chat.open(); close() }}><Plus/> New chat</button>
         <section className="threads" aria-label="Conversations">
@@ -68,7 +70,7 @@ export function Workspace() {
             <strong>{m.role === 'user' ? 'You' : 'Genie'}</strong>
             {m.steps?.map((s, j) => <div key={j} className="step">
               {s.ok === undefined ? <Clock/> : s.ok ? <Check/> : <CircleAlert/>}
-              {toolNames.get(s.name) ?? 'Food service'} · {s.ok === undefined ? 'Running' : s.ok ? 'Done' : 'Failed'}
+              {s.name === 'check_preview' ? 'Validate order preview' : toolNames.get(s.name) ?? 'Food service'} · {s.ok === undefined ? 'Running' : s.ok ? 'Done' : 'Failed'}
             </div>)}
             <p>{m.content}</p>
           </article>)}

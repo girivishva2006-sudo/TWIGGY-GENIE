@@ -43,6 +43,9 @@ def test_checkout_and_replay(cart_id, chat, client, engine):
     assert "description" not in json.dumps(result)
     order = chat("Yes, confirm.", cid=cart_id)
     assert order["approval"]["stage"] == "completed" and not order["error"]
+    history = client.get(f"{ROOT}/{cart_id}", headers=chat.auth).json()["messages"]
+    assert history[-1]["content"] == order["response"]
+    assert order["approval"]["order_id"] in history[-1]["content"]
     replay = chat("Yes, confirm.", cid=cart_id)
     assert replay["error"] == "already_completed"
     assert replay["approval"]["order_id"] == order["approval"]["order_id"]

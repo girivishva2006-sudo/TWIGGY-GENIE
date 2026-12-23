@@ -10,6 +10,10 @@ export type Profile = {
 export type Address = { id: string; address: string; city: string; latitude: number | null; longitude: number | null }
 
 const base = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/+$/, '')
+// Vite proxies /api only. External clients need the backend's Streamable HTTP URL.
+const apiRoot = import.meta.env.DEV && !import.meta.env.VITE_API_BASE_URL
+  ? 'http://127.0.0.1:8000/api' : new URL(base, window.location.origin).href
+export const mcpEndpoint = new URL('../mcp', apiRoot + '/').href
 const sessionKey = 'twiggy-session'
 export const session = {
   read: () => sessionStorage.getItem(sessionKey),
