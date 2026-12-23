@@ -19,7 +19,7 @@ export const session = {
 
 export class ApiError extends Error {}
 
-export async function request<T>(path: string, method = 'GET', body?: object, token?: string): Promise<T> {
+export async function fetchApi(path: string, method: string, body?: object, token?: string, signal = AbortSignal.timeout(15000)) {
   try {
     const res = await fetch(base + path, {
       method, redirect: 'error', cache: 'no-store', credentials: 'omit',
@@ -28,7 +28,7 @@ export async function request<T>(path: string, method = 'GET', body?: object, to
         ...(token && { Authorization: 'Bearer ' + token }),
       },
       body: body && JSON.stringify(body),
-      signal: AbortSignal.timeout(15000),
+      signal,
     })
     if (res.status === 401 && token) {
       if (session.read() === token) window.dispatchEvent(new Event('twiggy:expired'))
@@ -38,12 +38,22 @@ export async function request<T>(path: string, method = 'GET', body?: object, to
       const messages: Record<number, string> = {
         401: 'The email or password is incorrect.',
         404: 'This record was not found. Refresh and try again.',
-        409: 'This email is already registered. Try logging in.',
+        409: path.startsWith('/agent/') ? 'Conversation busy. Reopen it in a moment.' : 'This email is already registered. Try logging in.',
         422: 'Check the format and length of your details and try again.',
         429: 'Too many requests. Please wait a moment.',
       }
       throw new ApiError(messages[res.status] || 'Something went wrong. Please try again later.')
     }
+    return res
+  } catch (error) {
+    if (error instanceof ApiError) throw error
+    throw new ApiError('Connection interrupted. Check your connection and refresh.')
+  }
+}
+
+export async function request<T>(path: string, method = 'GET', body?: object, token?: string): Promise<T> {
+  const res = await fetchApi(path, method, body, token)
+  try {
     return res.status === 204 ? undefined as T : await res.json()
   } catch (error) {
     if (error instanceof ApiError) throw error

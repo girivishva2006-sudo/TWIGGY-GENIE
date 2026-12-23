@@ -1,0 +1,37 @@
+.chat-shell { height:100dvh; min-height:0; grid-template-rows:minmax(0,1fr) }
+.chat-shell .sidebar, .chat-shell nav, .chat-shell .workspace { min-height:0 }
+.chat-shell .workspace { grid-template-rows:minmax(0,1fr) }
+.sidebar nav .threads { flex:1; min-height:0; overflow-y:auto; display:block; padding:0; background:none }
+.sidebar nav .threads:hover { background:none }
+.threads h2 { font:600 .75rem var(--font-sans); text-transform:uppercase; letter-spacing:.14em; color:var(--color-beige); padding:1rem .7rem }
+.threads>div { display:flex; border-radius:.65rem }
+.threads button { padding:.7rem; font-size:.93rem; text-align:left; font-weight:500; border-radius:.65rem }
+.threads button:first-child { flex:1; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+.threads button:hover { background:var(--color-dark-chocolate) }
+.threads button:focus-visible { outline-offset:-3px }
+.chat { min-width:0; display:flex; flex-direction:column; padding:0 clamp(1rem,3vw,3rem) 1.5rem }
+.transcript,.composer { width:min(100%,780px); margin-inline:auto }
+.transcript { flex:1; overflow-y:auto; padding:2rem .5rem 1rem; display:flex; flex-direction:column; gap:1.5rem; outline-offset:-3px }
+.welcome { margin:auto; text-align:center }
+.welcome svg { margin:0 auto 1.25rem; color:var(--color-dark-olive) }
+.welcome p { margin-top:1rem }
+.transcript article { padding:1rem 1.25rem; border-radius:1.2rem 1.2rem 1.2rem .2rem; background:var(--color-ivory); align-self:start; max-width:96% }
+.transcript article.user { align-self:end; background:var(--color-dark-olive); color:var(--color-ivory); border-radius:1.2rem 1.2rem .2rem 1.2rem }
+.transcript strong { font:600 1.12rem var(--font-serif) }
+.transcript article p { color:inherit; white-space:pre-wrap; margin-top:.25rem }
+.step { display:flex; align-items:center; gap:.5rem; color:var(--color-dark-olive); font-size:.9rem; margin-block:.5rem }
+.step svg { width:1rem; height:1rem }
+.composer { display:flex; align-items:center; gap:.8rem; background:var(--color-ivory); padding:.9rem 1rem; border-radius:1.5rem; margin-top:.75rem }
+.composer textarea { flex:1; min-width:0; resize:none }
+.composer button { background:var(--color-dark-olive); color:white; border-radius:50%; padding:.75rem }
+.composer button:disabled { cursor:not-allowed }
+@media(max-width:900px) {
+  .chat-shell { grid-template-rows:auto minmax(0,1fr); grid-template-columns:minmax(0,1fr) }
+  .chat-shell .sidebar nav.expanded { height:calc(100dvh - 74px); overflow:auto }
+  .chat-shell nav .threads { min-height:8rem }
+}
+@media(max-width:720px) {
+  .chat-shell .cart { display:none }
+  .chat { padding-bottom:1rem }
+  .welcome h1 { font-size:2.25rem }
+}

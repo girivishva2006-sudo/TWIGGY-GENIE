@@ -7,6 +7,7 @@ import { Auth } from './pages/Auth'
 import { ProfilePage } from './pages/Profile'
 import { Shell, Workspace } from './pages/Workspace'
 import './styles.css'
+import './pages/chat.css'
 
 function PageStart() {
   const { pathname } = useLocation()
@@ -31,8 +32,8 @@ createRoot(document.getElementById('root')!).render(
         <Route path="/login" element={<Auth key="login" signup={false} />} />
         <Route path="/signup" element={<Auth key="signup" signup />} />
         <Route element={<Guard />}>
+          <Route path="/workspace" element={<Workspace />} />
           <Route element={<Shell />}>
-            <Route path="/workspace" element={<Workspace />} />
             <Route path="/profile" element={<ProfilePage />} />
           </Route>
         </Route>
