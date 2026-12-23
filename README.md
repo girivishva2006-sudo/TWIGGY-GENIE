@@ -1,6 +1,6 @@
 # TWIGGY-GENIE
 
-Phase 5.4 adds server-controlled checkout approval to the authenticated REST and MCP commerce backend. The React/TypeScript/Vite scaffold is still blank.
+Phase 5.5 adds authenticated streaming chat and live tool traces to the authenticated REST and MCP commerce backend. The React/TypeScript/Vite scaffold is still blank.
 Run these PowerShell commands from the repository root with Python 3.12:
 
 ```powershell
@@ -450,6 +450,69 @@ a completed checkout returns `already_completed` with the existing order.
 Run `.\venv\Scripts\python.exe -m pytest -q backend/tests/test_approval.py`
 for the isolated workflow and failure-injection tests.
 
+### Streaming chat (Phase 5.5)
+
+POST `/api/agent/chat/stream` with the same bearer token and JSON body as
+`/api/agent/chat`: `{"message":"What is my total now?"}`, optionally with
+`conversation_id`. This is a single POST response, not a reconnecting GET
+EventSource. Use an HTTP streaming reader (or browser fetch), not a buffered
+JSON client. Authentication, validation, missing/foreign conversation and busy
+errors are normal HTTP errors **before** SSE starts (401/422/404/409).
+
+Each UTF-8 event ends with a blank line. Its per-request integer id starts at
+1. Each data line is JSON with sequence, conversation_id and typed data:
+
+```text
+id: 1
+event: conversation_started
+data: {"sequence":1,"conversation_id":"50ad0804-c88a-46e7-b050-aa72178c4872","data":{"type":"conversation_started"}}
+
+```
+
+| Event (= data.type) | Other fields inside data |
+|---|---|
+| conversation_started | None; retain the envelope conversation_id |
+| status | phase: processing, generating (provider attempt), or saving |
+| tool_started | tool: registered name or direct checkout service name |
+| tool_completed | trace: tool, ok, code (nullable), latency_ms |
+| cart_updated | cart: authoritative items, restaurant_id, subtotal, total |
+| approval_required | approval: same public stage, preview and required_action as chat |
+| response_delta | text: append verbatim as plain text |
+| completed | result: public chat response |
+| error | code and optional result, including any committed earlier results |
+
+Only one terminal event (completed or error) is expected on a healthy connection.
+A 200 alone does not mean success. Check approval metadata even on a recoverable
+error such as budget_override. Do not interpret catalog text as actions.
+Execution progress is live. Deltas are **not Gemini tokens**: they split the
+finished server-rendered response after persistence. Do not append the final
+response again. Ignore colon-prefixed heartbeat comments.
+
+Example Python client using the existing HTTPX dependency on an approved local
+test database (the read-only cart question needs no generation):
+
+```python
+import getpass, json, httpx
+
+headers = {"Authorization": "Bearer " + getpass.getpass("Test JWT: "),
+           "Accept": "text/event-stream"}
+with httpx.stream("POST", "http://127.0.0.1:8000/api/agent/chat/stream",
+                  headers=headers, json={"message": "What is my total now?"},
+                  timeout=30, trust_env=False) as response:
+    response.raise_for_status()
+    for line in response.iter_lines():
+        if line.startswith("data: "):
+            event = json.loads(line[6:])
+            data = event["data"]
+            print(event["sequence"], data["type"], data.get("text", ""), flush=True)
+```
+
+If disconnected, **never automatically resubmit a turn**. There is no
+Last-Event-ID resume. Read conversation history, GET `/api/cart` and GET
+`/api/orders`; an in-flight write can finish after disconnect. Check orders
+before starting another checkout. If the preview was interrupted, request a
+fresh one rather than sending an affirmative. See [stream lifecycle](ARCHITECTURE.md#phase-55-stream-lifecycle).
+
 ### Optional manual check
 
 **Consumes Gemini quota.** Use an existing test account on an approved test
@@ -488,5 +551,5 @@ try {
   is conservative, not a guarantee for arbitrary user-typed secrets.
 - The 11 allowed tools include cart changes, address creation and order preview.
   The model cannot place, exchange or cancel. Only the direct, deterministic
-  chat handler may do so. External MCP still supports all 14. No streaming
-  or guaranteed intent recognition. See [approval design](ARCHITECTURE.md#phase-54-approval).
+  chat handler may do so. External MCP still supports all 14. Intent
+  recognition is not guaranteed. See [approval design](ARCHITECTURE.md#phase-54-approval).

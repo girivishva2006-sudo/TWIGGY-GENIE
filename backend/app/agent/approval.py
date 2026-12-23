@@ -108,13 +108,18 @@ def _ask(policy, state, *, error=None):
     return _reply(policy, state, text, error=error, tool="preview_order", data=data)
 
 
-def handle(outer, owner, policy, state, cmd):
+def handle(outer, owner, policy, state, cmd, events=None):
     """The conversation reservation UPDATE already holds the row lock.
 
     Existing commerce services commit their own sessions. Join the reservation
     transaction via SAVEPOINT so those commits cannot publish an order without
     its durable conversation receipt. No provider runs inside this transaction.
     """
+    def service(name, function, *args, **kwargs):
+        if events:
+            return events.service(name, function, *args, **kwargs)
+        return function(*args, **kwargs)
+
     kind = cmd.kind
     pending = state and state.pending
     if pending and (not state.armed or state.hard != policy.memory.hard):
@@ -141,11 +146,12 @@ def handle(outer, owner, policy, state, cmd):
                 if not key:
                     return state, _reply(policy, state, "Which order ID?", error="order_required")
                 run = orders.cancel_order if kind == "cancel" else orders.track_order
-                return state, _order_reply(policy, state, run(db, user, key), kind + "_order")
+                view = service(kind + "_order", run, db, user, key)
+                return state, _order_reply(policy, state, view, kind + "_order")
 
             if kind == "preview":
-                raw = preview(db, user, Checkout(address_id=cmd.resource, max_total=policy.memory.hard.max_total),
-                              validate=policy.validate_cart)
+                inputs = Checkout(address_id=cmd.resource, max_total=policy.memory.hard.max_total)
+                raw = service("preview_order", preview, db, user, inputs, validate=policy.validate_cart)
                 safe = ApprovalPreview.model_validate(raw, from_attributes=True)
                 action = "confirm_and_override_budget" if safe.warnings else "confirm"
                 state = CheckoutState(confirmation_id=raw.confirmation_id, hard=policy.memory.hard,
@@ -155,7 +161,7 @@ def handle(outer, owner, policy, state, cmd):
 
             if not pending:
                 if state and state.public.stage == "completed":
-                    view = orders.track_order(db, user, state.public.order_id)
+                    view = service("track_order", orders.track_order, db, user, state.public.order_id)
                     return state, _order_reply(policy, state, view, "track_order", "already_completed")
                 return state, _reply(policy, state, 'No pending approval. Say "Checkout" for a preview.',
                                      error="no_pending_approval")
@@ -166,7 +172,7 @@ def handle(outer, owner, policy, state, cmd):
             override = bool(info.preview.warnings)
             required = "high" if high else "override" if override else "confirm"
             if kind != required or (not high and info.preview.requires_high_confirmation):
-                orders.check_preview(db, user, token, validate=policy.validate_cart)
+                service("check_preview", orders.check_preview, db, user, token, validate=policy.validate_cart)
                 if kind != required:
                     code = "budget_override" if required == "override" else "clarification_required"
                     return state, _ask(policy, state, error=code)
@@ -179,10 +185,12 @@ def handle(outer, owner, policy, state, cmd):
                 return state, _ask(policy, state)
 
             if high:
-                token = orders.confirm_high_value(db, user, token)
+                token = service("confirm_high_value_order", orders.confirm_high_value, db, user, token)
             placement = Placement(confirmation_id=token.confirmation_id,
                                   override_budget=state.budget_override if high else kind == "override")
-            placed = orders.place_order(db, user, placement, validate=policy.validate_cart)
+            placed = service("place_order", orders.place_order, db, user, placement, validate=policy.validate_cart)
+            if events:
+                events.cart = cart.view_cart(db, user)
             state = CheckoutState(public=Approval(stage="completed", order_id=placed.id))
             return state, _order_reply(policy, state, placed, "place_order")
     except CommerceError as exc:

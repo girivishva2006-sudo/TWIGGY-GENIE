@@ -14,8 +14,11 @@ from langsmith import tracing_context
 
 from ..core.database import settings
 from ..schemas.agent import ChatResponse, ToolTrace, Usage
+from ..schemas.commerce import Basket
+from ..schemas.stream import CartUpdated, Status, ToolCompleted, ToolStarted
+from .progress import Progress
 from .provider import Exchange, Provider, ProviderError, Reply
-from .policy import Policy
+from .policy import CART_WRITES, Policy
 from .render import ERRORS, PROMPTS, describe
 from .tools import DECLARATIONS, dispatch, for_provider, prepare
 
@@ -46,6 +49,7 @@ class Turn:
     subject: UUID
     provider: Provider
     policy: Policy
+    events: Progress | None = None
     started: float = field(default_factory=monotonic)
     requests: int = 0
     writes: set[tuple] = field(default_factory=set)
@@ -75,6 +79,8 @@ async def model(state: State, runtime: Runtime[Turn]):
             return {"error": "turn_timeout"}
         if not gate.take():
             return {"error": "rate_limited"}
+        if turn.events:
+            await turn.events.emit(Status(phase="generating"))
         turn.requests += 1
         delay = 1.0
         try:
@@ -129,7 +135,13 @@ async def tools(state: State, runtime: Runtime[Turn]):
     for prepared in pending:
         if turn.remaining() <= 0:
             return {"error": "turn_timeout"}
+        if turn.events:
+            await turn.events.emit(ToolStarted(tool=prepared.name))
         trace, data = await dispatch(turn.subject, prepared)
+        if turn.events:
+            await turn.events.emit(ToolCompleted(trace=trace))
+            if trace.ok and trace.tool in CART_WRITES | {"preview_order"}:
+                await turn.events.emit(CartUpdated(cart=Basket.model_validate(data)))
         turn.traces.append(trace)
         if not trace.ok:
             # Never let a model "fix" a rejection by dropping a restriction or replaying a write.
@@ -150,8 +162,9 @@ builder.add_conditional_edges("tools", lambda s: END if s.get("error") else "mod
 graph = builder.compile()
 
 
-async def run_turn(subject: UUID, message: str, provider: Provider, policy: Policy) -> ChatResponse:
-    turn = Turn(subject, provider, policy)
+async def run_turn(subject: UUID, message: str, provider: Provider, policy: Policy,
+                   events: Progress | None = None) -> ChatResponse:
+    turn = Turn(subject, provider, policy, events)
     # No checkpointer or external LangSmith traces containing model messages.
     with tracing_context(enabled=False):
         state = await graph.ainvoke({"message": message, "history": []}, context=turn,

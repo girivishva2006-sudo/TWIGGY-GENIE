@@ -12,12 +12,15 @@ from ..core import database
 from ..models.conversation import Conversation, Message
 from ..models.user import User
 from ..schemas.agent import ChatRequest, ChatResponse
+from ..schemas.commerce import Basket
+from ..schemas.stream import Status
 from ..services.cart import view_cart
 from . import approval
 from .context import record_results, resolve
 from .graph import run_turn
 from .memory import Clarify, Memory, Pending, remember, visible
 from .policy import Policy
+from .progress import Progress
 from .provider import Provider
 
 
@@ -53,21 +56,55 @@ def pack(memory, checkout):
     return state
 
 
-def begin(owner: UUID, data: ChatRequest):
-    text = visible(data.message)
-    token = uuid4()
+def claim(db, owner, data, cid, token):
     until = datetime.now(UTC) + timedelta(minutes=5)
+    if data.conversation_id:
+        row = db.scalar(update(Conversation).where(*owned(owner, cid), available())
+                        .values(turn_id=token, reserved_until=until).returning(Conversation))
+        if not row:
+            unavailable(db, owner, cid)
+        return row
+    row = Conversation(id=cid, user_id=owner, title=" ".join(visible(data.message).split())[:100],
+                       state={}, turn_id=token, reserved_until=until)
+    db.add(row)
+    db.flush()
+    return row
+
+
+def reserve_stream(owner, data, events):
+    # Ownership/conflict errors must precede the HTTP 200, but a reservation
+    # must not itself dispatch a tool or approve an order.
     with database.SessionLocal.begin() as db:
-        if data.conversation_id:
-            row = db.scalar(update(Conversation).where(*owned(owner, data.conversation_id), available())
-                            .values(turn_id=token, reserved_until=until).returning(Conversation))
+        claim(db, owner, data, events.cid, events.token)
+
+
+def release_stream(owner, events):
+    """Only an unfinished turn can match. Never overwrite a completed receipt."""
+    with database.SessionLocal.begin() as db:
+        row = db.scalar(select(Conversation).where(*owned(owner, events.cid),
+                        Conversation.turn_id == events.token).with_for_update())
+        if not row:
+            return
+        private = row.state.get("checkout")
+        if private:
+            checkout = approval.CheckoutState.model_validate(private)
+            if checkout.pending:
+                retired = approval.retire(db, owner, checkout)
+                row.state = {**row.state, "checkout": retired.model_dump(mode="json")}
+        row.turn_id = row.reserved_until = None
+
+
+def begin(owner: UUID, data: ChatRequest, events: Progress | None = None):
+    text = visible(data.message)
+    with database.SessionLocal.begin() as db:
+        if events:
+            row = db.scalar(select(Conversation).where(*owned(owner, events.cid),
+                            Conversation.turn_id == events.token).with_for_update())
             if not row:
-                unavailable(db, owner, data.conversation_id)
+                raise HTTPException(409, "Turn superseded")
         else:
-            row = Conversation(id=uuid4(), user_id=owner, title=" ".join(text.split())[:100],
-                               state={}, turn_id=token, reserved_until=until)
-            db.add(row)
-            db.flush()
+            row = claim(db, owner, data, data.conversation_id or uuid4(), uuid4())
+        token = row.turn_id
         state = dict(row.state)
         private = state.pop("checkout", None)
         checkout = approval.CheckoutState.model_validate(private) if private else None
@@ -103,7 +140,9 @@ def begin(owner: UUID, data: ChatRequest):
         if cmd and not (unresolved and cmd.kind == "preview"):
             if not unresolved:
                 memory.pending = None
-            checkout, result = approval.handle(db, owner, policy, checkout, cmd)
+            checkout, result = approval.handle(db, owner, policy, checkout, cmd, events)
+            if events and result.approval and result.approval.preview:
+                events.cart = Basket.model_validate(result.approval.preview.model_dump())
             if unresolved and cmd.kind == "clarify":
                 result.response = memory.pending.question
             row.state = pack(memory, checkout)
@@ -160,19 +199,23 @@ def finish(owner, policy, result):
             db.add(Message(conversation_id=cid, sequence=last + n, role=role, content=visible(content)))
 
 
-async def converse(owner: UUID, data: ChatRequest, provider: Provider):
+async def converse(owner: UUID, data: ChatRequest, provider: Provider, events: Progress | None = None):
     started = monotonic()
     try:
-        policy, message, local = await to_thread.run_sync(begin, owner, data)
+        policy, message, local = await to_thread.run_sync(begin, owner, data, events)
+        if events:
+            await events.committed()
         if isinstance(local, ChatResponse):
             result = local
         elif local:
             result = ChatResponse(conversation_id=policy.conversation_id, response=local, results=[],
                                   traces=[], usage=None, provider_requests=0, latency_ms=0)
         else:
-            result = await run_turn(owner, message, provider, policy)
+            result = await run_turn(owner, message, provider, policy, events)
         if policy.invalidated_checkout:
             result.approval = approval.Approval(stage="invalidated")
+        if events:
+            await events.emit(Status(phase="saving"))
         await to_thread.run_sync(finish, owner, policy, result)
         if local:
             result.latency_ms = round((monotonic() - started) * 1000)

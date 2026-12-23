@@ -301,3 +301,41 @@ This is an authenticated English command protocol, not proof of physical human
 presence. A compromised bearer token or client can still issue commands. There
 is no client idempotency key across new previews: never queue or automatically
 resend approvals. See [chat usage](README.md#secure-chat-checkout-phase-54).
+
+## Phase 5.5 stream lifecycle
+
+POST chat/stream uses the existing authenticated subject, request schema,
+provider and conversation runner. Before HTTP 200, a short transaction claims
+the same owner-scoped lease as ordinary chat. The worker then locks and checks
+that exact lease before entering the shared memory/approval logic. A reserved
+new conversation can therefore be empty if the connection breaks immediately.
+No lock is retained while awaiting a provider or a client send.
+
+The request-local progress channel accepts 16 typed payloads. LangGraph emits
+around actual dispatch, not when replaying the final trace. Rejected preflight
+arguments do not start a tool. Direct checkout workers schedule starts without
+waiting for network I/O (at most two direct calls, including the high-value
+exchange). Direct completions and basket snapshots wait for outer transaction
+commit; a start without completion proves nothing. check_preview denotes
+server revalidation, not a new MCP tool. The final chat traces still describe
+graph calls only. Approval prompts are sent after history persistence. Raw
+model messages, arguments, call IDs, thought signatures and private checkout
+state are never progress payloads. Untrusted display text receives additional
+credential-pattern redaction before chunking. Render it as text, never markup.
+
+See the [wire schema and client example](README.md#streaming-chat-phase-55).
+After headers, failures terminate with a sanitized error instead of changing
+HTTP status. The producer uses existing model deadlines plus a five-second
+turn margin. Heartbeat comments follow 10 idle seconds; a send stalled for
+15 seconds ends the stream. Disable proxy buffering/compression and configure
+idle timeouts accordingly. Heartbeats cannot force an intermediary to flush.
+
+Disconnect or cancellation stops generation and pending work. A shielded,
+turn-fenced cleanup retires unfinished approvals and releases the reservation;
+database outages or process death can leave the five-minute lease. Completed
+history may precede delivery. Synchronous database operations cannot always be
+interrupted and may commit even without a terminal event. No retry, rollback
+of prior committed tools, resumable event log or delivery acknowledgement is
+implied. If history persistence fails after placement, the owner-scoped order
+receipt is already durable: inspect orders and reconcile as in Phase 5.4.
+SQLite and direct ASGI tests do not prove PostgreSQL or proxy behaviour.

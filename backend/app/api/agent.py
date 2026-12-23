@@ -12,6 +12,7 @@ from ..agent.provider import Gemini, Provider
 from ..core.database import settings
 from ..schemas.agent import ChatRequest, ChatResponse, ConversationHistory, ConversationSummary
 from .accounts import DB, Current
+from .stream import ChatStream
 
 router = APIRouter(prefix="/api/agent", tags=["agent"])
 
@@ -43,6 +44,13 @@ async def chat(data: ChatRequest, response: Response, owner: Annotated[UUID, Dep
         "provider_unavailable": 503, "provider_error": 502,
     }.get(result.error, 200)
     return result
+
+
+@router.post("/chat/stream", response_class=ChatStream, status_code=200,
+             responses={200: {"content": {"text/event-stream": {}}}})
+async def stream_chat(data: ChatRequest, owner: Annotated[UUID, Depends(subject)],
+                      provider: Annotated[Provider, Depends(get_provider)]):
+    return ChatStream(owner, data, provider)
 
 
 Limit = Annotated[int, Query(ge=1, le=100)]
