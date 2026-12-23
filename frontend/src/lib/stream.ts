@@ -1,10 +1,11 @@
-type Cart = {
+export type Cart = {
   items: { dish_id: string; name: string; price: number; quantity: number }[]
   total: number; subtotal: number; restaurant_id: string | null
 }
-type Approval = {
+export type Approval = {
   stage: string; required_action: string | null; order_id: string | null
-  preview: null | Cart & { warnings: string[]; expires_at: string; eta_minutes: number }
+  preview: null | Cart & { restaurant: { name: string; id: string }; delivery: { address: string; city: string; id: string }
+    requires_high_confirmation: boolean; warnings: string[]; expires_at: string; eta_minutes: number }
 }
 export type Commerce = { cart?: Cart; approval?: Approval | null }
 type Result = { conversation_id: string; response: string; approval: Approval | null }

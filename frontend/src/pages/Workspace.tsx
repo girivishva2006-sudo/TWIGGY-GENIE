@@ -1,6 +1,7 @@
+import { Cart } from './Cart'
 import { useEffect, useRef } from 'react'
 import { NavLink, Outlet } from 'react-router'
-import { LayoutGrid, UserRound, LogOut, ShoppingBag, Sprout, ArrowUp, Plus, Trash2, Check, Clock, CircleAlert } from 'lucide-react'
+import { LayoutGrid, UserRound, LogOut, Sprout, ArrowUp, Plus, Trash2, Check, Clock, CircleAlert } from 'lucide-react'
 import { Brand, useMenu } from '../components/Brand'
 import { useSession } from '../lib/session'
 import { useChat } from '../lib/useChat'
@@ -72,6 +73,7 @@ export function Workspace() {
             <p>{m.content}</p>
           </article>)}
           {busy && <p role="status">{chat.status}</p>}
+          {chat.syncError && <p role="alert">Refresh cart and orders to continue.</p>}
           {chat.error && <p role="alert">{chat.error}</p>}
         </div>
         <form className="composer" onSubmit={e => { e.preventDefault(); chat.send() }}>
@@ -83,12 +85,10 @@ export function Workspace() {
                 if (!e.repeat) e.currentTarget.form?.requestSubmit()
               }
             }}/>
-          <button aria-label="Send message" disabled={busy || !chat.draft.trim()}><ArrowUp/></button>
+          <button aria-label="Send message" disabled={busy || !chat.ready || !chat.draft.trim()}><ArrowUp/></button>
         </form>
       </section>
-      <aside className="cart"><h2><ShoppingBag/> Your cart</h2>
-        <p>{chat.commerce.cart ? 'Cart updated in this chat.' : 'Cart details are not available here yet.'}</p>
-      </aside>
+      <Cart chat={chat}/>
     </main>
   </div>
 }

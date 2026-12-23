@@ -35,6 +35,15 @@ export async function fetchApi(path: string, method: string, body?: object, toke
       throw new ApiError('Your session has expired. Please log in again.')
     }
     if (!res.ok) {
+      if (path.startsWith('/cart') || path.startsWith('/orders')) {
+        const code = (await res.json().catch(() => null))?.detail?.code
+        const reason = new Map([
+          ['closed', 'This restaurant is closed.'], ['unsafe_dish', 'Check your diet and allergens before changing quantities.'],
+          ['cannot_cancel', 'Too late to cancel. Only placed or accepted orders can be cancelled.'],
+          ['item_missing', 'This dish is no longer in your cart.'], ['quantity_limit', 'Maximum 50 per dish.'],
+        ]).get(code)
+        throw new ApiError(reason ?? (res.status === 422 ? 'Choose a whole quantity from 1 to 50.' : 'Could not verify the change. Check your cart and orders.'))
+      }
       const messages: Record<number, string> = {
         401: 'The email or password is incorrect.',
         404: 'This record was not found. Refresh and try again.',

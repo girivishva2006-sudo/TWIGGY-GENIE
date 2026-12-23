@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { account, ApiError, fetchApi, session } from './api'
-import { readTurn, type Commerce } from './stream'
+import { approvalCommand, isApproval, type Order } from './checkout'
+import { account, type Address, ApiError, fetchApi, session } from './api'
+import { readTurn, type Cart, type Commerce } from './stream'
 
 type Summary = { id: string; title: string }
 type Step = { name: string; ok?: boolean }
@@ -8,6 +9,11 @@ type Message = { role: 'user' | 'assistant'; content: string; steps?: Step[] }
 const path = '/agent/conversations'
 const phases = { processing: 'Reading your request…', generating: 'Working on your reply…', saving: 'Saving conversation…' }
 const failures = new Map([
+  ['maximum_exceeded', 'That would exceed your conversation budget.'],
+  ['unsafe_dish', 'This cart conflicts with your diet or allergen restrictions.'],
+  ['closed', 'The restaurant is closed.'],
+  ['expired_confirmation', 'This preview expired. Request a fresh preview.'],
+  ['invalid_confirmation', 'This preview is no longer valid. Request a fresh preview.'],
   ['rate_limited', 'Request limit reached. Please wait a minute.'],
   ['provider_timeout', 'Genie took too long to respond.'],
   ['turn_timeout', 'This request timed out.'],
@@ -27,6 +33,10 @@ export function useChat() {
   const [status, setStatus] = useState('')
   const [error, setError] = useState('')
   const [commerce, setCommerce] = useState<Commerce>({})
+  const [orders, setOrders] = useState<Order[]>([])
+  const [addresses, setAddresses] = useState<Address[]>([])
+  const [ready, setReady] = useState(false)
+  const [syncError, setSyncError] = useState(false)
   const active = useRef<AbortController | null>(null)
   const listVersion = useRef(0)
 
@@ -43,19 +53,60 @@ export function useChat() {
 
   useEffect(() => {
     void refresh()
+    void reload()
     return () => { listVersion.current++; active.current?.abort() }
   }, [])
 
   // Serialize navigation, deletion and turns. Unmount aborts the stream, never retries it.
-  async function run(label: string, action: (signal: AbortSignal) => Promise<void>) {
+  async function run(label: string, action?: (signal: AbortSignal) => Promise<void>) {
     if (active.current) return
     const controller = new AbortController()
     active.current = controller
     setStatus(label)
     setError('')
-    try { await action(controller.signal) }
+    try { await action?.(controller.signal) }
     catch (e) { setError(e instanceof ApiError ? e.message : 'Unable to load conversation. Please reopen it.') }
-    finally { active.current = null; setStatus('') }
+    finally {
+      if (!controller.signal.aborted && session.read()) {
+        try {
+          const [cart, list, saved] = await Promise.all([
+            account<Cart>('/cart'), account<Order[]>('/orders'), account<Address[]>('/addresses'),
+          ])
+          setCommerce(old => ({ ...old, cart }))
+          setOrders(list)
+          setAddresses(saved)
+          setReady(true)
+          setSyncError(false)
+        } catch {
+          setReady(false)
+          setSyncError(true)
+          setCommerce({})
+        }
+      }
+      active.current = null
+      setStatus('')
+    }
+  }
+
+  function reload() {
+    return run('Refreshing cart and orders…')
+  }
+
+  function mutate(path: string, quantity?: number) {
+    if (!ready) return
+    return run('Updating cart…', async () => {
+      setCommerce(old => ({ cart: old.cart }))
+      const cart = await account<Cart>(path, quantity ? 'PATCH' : 'DELETE', quantity ? { quantity } : undefined)
+      setCommerce({ cart })
+    })
+  }
+
+  function cancelOrder(key: string) {
+    if (!ready || !window.confirm('Cancel this order? This cannot be undone.')) return
+    return run('Checking cancellation…', async () => {
+      const result = await account<Order>('/orders/' + key + '/cancel', 'POST')
+      setOrders(rows => rows.map(o => o.id === result.id ? result : o))
+    })
   }
 
   async function history(key: string, signal: AbortSignal) {
@@ -70,11 +121,11 @@ export function useChat() {
   }
 
   function reset(key?: string, rows: Message[] = []) {
-    select(key); setMessages(rows); write(''); setCommerce({}); setError('')
+    select(key); setMessages(rows); write(''); setCommerce(old => ({ cart: old.cart })); setError('')
   }
 
   function open(key?: string) {
-    if (!key) { if (!active.current) reset(); return }
+    if (!key) return run('Starting chat…', async () => reset())
     return run('Loading conversation…', async signal => reset(key, await history(key, signal)))
   }
 
@@ -87,8 +138,13 @@ export function useChat() {
     })
   }
 
-  function send() {
-    const text = draft.trim()
+  function send(command?: string) {
+    const text = (command ?? draft).trim()
+    if (!ready || active.current) return
+    if (isApproval(text) && !approvalCommand(commerce.approval, commerce.cart)) {
+      setError('Request a fresh checkout preview before confirming.')
+      return
+    }
     const token = session.read()
     if (!text || !token) return
     return run('Connecting…', async signal => {
@@ -96,9 +152,10 @@ export function useChat() {
       let started = false
       const steps: Step[] = []
       let content = ''
-      const past: Message[] = [...messages, { role: 'user', content: privateText.test(text) ? '[private content omitted]' : text }]
+      const past: Message[] = [...messages, { role: 'user', content: command?.startsWith('Preview at address ') ? 'Preview order at selected address' : privateText.test(text) ? '[private content omitted]' : text }]
       const render = () => setMessages([...past, { role: 'assistant', content, steps: [...steps] }])
-      write('')
+      if (!command) write('')
+      setCommerce(old => ({ cart: old.cart }))
       setMessages(past)
       try {
         const response = await fetchApi('/agent/chat/stream', 'POST', { message: text, conversation_id: id },
@@ -131,7 +188,7 @@ export function useChat() {
         })
       } catch (e) {
         if (signal.aborted || session.read() !== token) return
-        setCommerce({})
+        setCommerce(old => ({ cart: old.cart }))
         setMessages(messages)
         const reason = e instanceof ApiError ? e.message : 'Connection interrupted.'
         setStatus('Checking saved messages…')
@@ -146,5 +203,5 @@ export function useChat() {
     })
   }
 
-  return { threads, more, listError, refresh, id, open, remove, messages, draft, write, send, status, error, commerce }
+  return { orders, addresses, ready, syncError, reload, mutate, cancelOrder, threads, more, listError, refresh, id, open, remove, messages, draft, write, send, status, error, commerce }
 }

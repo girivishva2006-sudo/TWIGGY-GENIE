@@ -35,3 +35,39 @@
   .chat { padding-bottom:1rem }
   .welcome h1 { font-size:2.25rem }
 }
+
+
+.bag-toggle,.bag-close { display:none }
+.chat-shell .workspace { grid-template-columns:minmax(0,1fr) clamp(296px,27vw,410px) }
+.chat-shell .cart { padding:1.4rem; overflow:auto; font-size:.94rem }
+.cart .spread,.quantity,.switcher { display:flex; justify-content:space-between; gap:.6rem; align-items:center }
+.cart h2 { margin:0 auto 0 0 }
+.cart h3 { font-size:1.45rem }
+.cart fieldset,.cart select { min-width:0; max-width:100% }
+.cart fieldset,.review,.tracking { display:grid; grid-template-columns:minmax(0,1fr); gap:.8rem }
+.cart .spread>:last-child { flex-shrink:0 }
+.cart button { min-height:38px; min-width:34px }
+.cart button:disabled { opacity:.45; cursor:not-allowed }
+.cart .btn { width:100%; font-size:.9rem; padding:.8rem; line-height:1.4; white-space:normal }
+.cart .link { justify-self:start }
+.switcher { margin:1rem 0; padding:.25rem; background:var(--color-beige); border-radius:2rem }
+.switcher button { flex:1; font-weight:650; border-radius:2rem }
+.switcher [aria-pressed=true] { background:var(--color-dark-olive); color:white }
+.dish { padding-bottom:.75rem; border-bottom:1px solid var(--color-border) }
+.quantity { justify-content:start; margin-top:.4rem }
+.quantity button { border:1px solid var(--color-border); border-radius:50%; display:grid; place-items:center; width:38px }
+.quantity svg { width:16px }
+.quantity button:last-child { margin-left:auto; color:var(--color-dark-rust) }
+.cart button:not(.btn):hover { text-decoration:underline }
+.total { font:1.25rem var(--font-serif) }
+.tracking li { text-transform:capitalize; margin:.45rem 0 }
+.tracking li[aria-current] { font-weight:bold; color:var(--color-dark-olive) }
+.cart [role] { margin-bottom:.75rem }
+@media(max-width:720px) {
+  .chat-shell .workspace { grid-template-columns:minmax(0,1fr); grid-template-rows:auto minmax(0,1fr) }
+  .bag-toggle { display:flex; align-items:center; justify-content:center; gap:.65rem; padding:.75rem; font-weight:650; background:var(--color-ivory) }
+  .chat-shell .chat { grid-row:2 }
+  .chat-shell .cart.expanded { display:block; grid-row:1/-1 }
+  .workspace:has(.cart.expanded) :is(.chat,.bag-toggle) { display:none }
+  .bag-close { display:grid; place-items:center }
+}
