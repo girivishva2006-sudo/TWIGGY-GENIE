@@ -1,5 +1,64 @@
 # TWIGGY-GENIE architecture
 
+## System architecture
+
+```mermaid
+flowchart TD
+    U[Web User] --> UI[React TypeScript Frontend]
+    E[External MCP Client] --> MCP[MCP Streamable HTTP]
+    UI --> API[FastAPI REST API]
+    UI --> CHAT[Genie Chat and SSE]
+    API --> AUTH[JWT Authentication]
+    MCP --> AUTH
+    CHAT --> AUTH
+    AUTH --> SERVICE[Shared Commerce Services]
+    CHAT --> POLICY[Conversation Policy and Approval]
+    POLICY --> GRAPH[LangGraph Agent]
+    GRAPH <--> GEMINI[Gemini API]
+    GRAPH --> TOOLS[MCP Tool Registry]
+    TOOLS --> SERVICE
+    POLICY --> SERVICE
+    SERVICE --> ORM[SQLAlchemy]
+    ORM --> DB[(Neon PostgreSQL)]
+```
+
+The frontend and backend are packaged in a multi-stage Docker
+image and deployed as one Render web service.
+
+External MCP clients and the Genie agent reuse the same
+commerce tool registry and business rules. Genie invokes
+the registry in-process rather than making HTTP loopback calls.
+
+The model cannot directly place orders, confirm high-value
+orders or cancel orders. These operations are controlled
+by the deterministic approval handler.
+
+## Logical data model
+
+```mermaid
+erDiagram
+    USERS ||--o{ ADDRESSES : owns
+    USERS ||--o| CARTS : owns
+    USERS ||--o{ ORDERS : places
+    USERS ||--o{ CONVERSATIONS : owns
+    USERS ||--o{ ORDER_CONFIRMATIONS : authorizes
+    RESTAURANTS ||--o{ DISHES : offers
+    CARTS ||--o{ CART_ITEMS : contains
+    DISHES ||--o{ CART_ITEMS : references
+    ORDERS ||--o{ ORDER_ITEMS : contains
+    ORDERS ||--o{ ORDER_STATUS_HISTORY : records
+    CONVERSATIONS ||--o{ CONVERSATION_MESSAGES : contains
+```
+
+This diagram represents principal logical relationships,
+not every physical foreign key or database column.
+Alembic migrations are the authoritative schema definition.
+
+The catalog contains 120 restaurants and 3000 dishes.
+Order items preserve purchase-time snapshots.
+Conversation state stores bounded context and private
+checkout state separately from visible messages.
+
 ## Implemented: identity and persistence
 
 FastAPI validates inputs with Pydantic and uses a SQLAlchemy session per request.
@@ -204,7 +263,7 @@ Migration `0003_conversations` adds an owner/recency-indexed conversation row
 (UUID, title, timestamps, JSON state and turn reservation) and messages keyed by
 (conversation UUID, sequence). Foreign keys cascade from user to conversation
 to messages. The client supplies only a message and optional conversation UUID.
-See [chat and history examples](README.md#genie-conversations-phase-53).
+See [chat and history examples](README.md#genie-conversations-and-checkout).
 Every lookup, reservation, deletion and completion is scoped to the JWT owner;
 the child rows inherit ownership. History is not a LangGraph checkpoint.
 
@@ -339,3 +398,51 @@ of prior committed tools, resumable event log or delivery acknowledgement is
 implied. If history persistence fails after placement, the owner-scoped order
 receipt is already durable: inspect orders and reconcile as in Phase 5.4.
 SQLite and direct ASGI tests do not prove PostgreSQL or proxy behaviour.
+
+## Design decisions and trade-offs
+
+| Decision | Rationale | Trade-off |
+|---|---|---|
+| FastAPI and Pydantic | Typed APIs and strict input validation | Additional schema maintenance |
+| Shared commerce services | Consistent rules across REST, MCP and Genie | Shared service changes require cross-interface regression tests |
+| LangGraph | Bounded and inspectable agent execution | Additional orchestration complexity |
+| Gemini Flash Lite | Lightweight tool-calling model | Provider quotas and variable response quality |
+| Deterministic checkout | Model cannot independently authorize purchases | Limited natural-language command coverage |
+| PostgreSQL | Durable transactions and row-level locking | External database dependency |
+| Stateless MCP | No sticky sessions or session storage | No persistent transport session |
+| SSE over POST | Live execution progress | No automatic stream resumption |
+| Single Docker service | Simple deployment and same-origin frontend | Frontend and backend scale together |
+| Single Uvicorn worker | Consistent process-local rate limiting | Limited horizontal scalability |
+
+## Production deployment
+
+- Hosting: Render Docker web service.
+- Database: Neon PostgreSQL.
+- Runtime: Python 3.12 with one Uvicorn worker.
+- Frontend: Node.js 22 build stage, served by FastAPI.
+- Transport: HTTPS with authenticated REST and MCP.
+- Health endpoint: GET /health.
+- Schema migrations and catalog seeding are explicit operations.
+- Secrets are supplied through hosting environment variables.
+- Competition datasets are excluded from Git and Docker builds.
+
+The health endpoint checks application liveness rather than
+database or Gemini readiness.
+
+## Known limitations and future improvements
+
+- Free-tier hosting introduces cold starts and resource limits.
+- Rate limits are process-local, not distributed.
+- Gemini quotas can interrupt otherwise valid conversations.
+- Eleven live evaluation intents remain incompletely evaluated.
+- Natural-language parsing has limited English grammar coverage.
+- Delivery estimates do not use live traffic or road routing.
+- Orders and delivery events are simulated.
+- Streaming has no automatic reconnect or event replay.
+- External MCP clients must enforce their own human consent flow.
+- Production failover and sustained load have not been verified.
+- Credential-pattern redaction cannot detect every possible secret.
+
+Future improvements include distributed rate limiting,
+broader intent recognition, stronger evaluation coverage,
+structured observability and production load testing.

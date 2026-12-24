@@ -1,6 +1,73 @@
 # TWIGGY-GENIE
 
-Phase 5.5 adds authenticated streaming chat and live tool traces to the authenticated REST and MCP commerce backend. The React/TypeScript/Vite scaffold is still blank.
+An AI-powered food ordering assistant built for India AI Open
+2026 - AI Engineer (Build), Twiggy Genie challenge.
+
+Genie lets users discover restaurants, explore menus, manage carts,
+review checkout previews and place simulated food orders through
+natural-language conversations. External AI assistants can access
+the same commerce services through Model Context Protocol (MCP).
+
+## Live demo
+
+- Application: https://twiggy-genie-u3cr.onrender.com
+- MCP endpoint: https://twiggy-genie-u3cr.onrender.com/mcp
+- API documentation: https://twiggy-genie-u3cr.onrender.com/docs
+- Health endpoint: https://twiggy-genie-u3cr.onrender.com/health
+
+The application is hosted on Render with Neon PostgreSQL.
+Free-tier cold starts may delay the initial request.
+All orders and delivery events are simulated; no real food
+purchases or payments occur.
+
+## Technology stack
+
+| Layer | Technology |
+|---|---|
+| Frontend | React 19, TypeScript, Vite 7, Tailwind CSS 4 |
+| Backend | Python 3.12, FastAPI, Uvicorn |
+| AI orchestration | LangGraph, Gemini, HTTPX |
+| MCP | Official Python MCP SDK 1.30.0 |
+| Database | PostgreSQL, SQLAlchemy, Alembic |
+| Authentication | JWT, Argon2id |
+| Deployment | Docker, Render, Neon |
+| Testing | pytest, frontend regression tests, M6 evaluation harness |
+
+## Implemented features
+
+- Account registration, login and evaluation tokens.
+- Profile preferences, dietary restrictions and saved addresses.
+- Restaurant and menu discovery with constraint filtering.
+- Shared cart across REST, MCP and Genie conversations.
+- Fourteen authenticated MCP commerce tools.
+- Persistent AI conversations and streaming execution progress.
+- Explicit checkout approval and additional high-value confirmation.
+- Simulated order placement, tracking and cancellation.
+- Prompt-injection defenses and server-side commerce validation.
+- Deterministic and live Gemini evaluation harness.
+- Responsive web interface and production deployment.
+
+## Try the application
+
+Register a fresh account through the web interface.
+Set your city, dietary preferences and optional budget.
+Add a test delivery address before checkout.
+
+Example conversation:
+
+1. Suggest vegetarian dishes under INR 300.
+2. Add one Rava Upma (Regular), D0009, to my cart.
+3. Checkout my cart.
+4. Review the preview and reply Yes, confirm or No.
+
+Availability and prices depend on the supplied catalog.
+Use fictional test addresses and never enter payment details.
+
+For programmatic evaluation, use POST /api/eval/token
+as documented below. No shared account credentials are published.
+
+## Local setup
+
 Run these PowerShell commands from the repository root with Python 3.12:
 
 ```powershell
@@ -63,10 +130,10 @@ the untracked `data/` directory. Do not add it to Git.
 ```powershell
 # Read-only: validate input and render the Phase 3 migration without connecting.
 .\venv\Scripts\python.exe -m scripts.seed --validate-only
-.\venv\Scripts\python.exe -m alembic upgrade 0001_accounts:0002_commerce --sql
+.\venv\Scripts\python.exe -m alembic upgrade 0001_accounts:head --sql
 
 # Writes: only on the intended approved branch, with both URLs pointing to it.
-.\venv\Scripts\python.exe -m alembic upgrade 0002_commerce
+.\venv\Scripts\python.exe -m alembic upgrade head
 .\venv\Scripts\python.exe -m alembic current
 .\venv\Scripts\python.exe -m scripts.seed
 ```
@@ -131,7 +198,7 @@ npm.cmd --prefix frontend run build
 npm.cmd --prefix frontend run dev
 ```
 
-The page is intentionally blank. See [architecture](ARCHITECTURE.md) for future responsibilities.
+The frontend provides authentication, profile management, persistent conversations, streaming chat, cart management, checkout approval, order tracking and MCP connection guidance. See [architecture](ARCHITECTURE.md) for implementation details.
 
 ## MCP Streamable HTTP
 
@@ -319,11 +386,26 @@ Additional verified behavior:
 All eight mandatory MCP tools passed manual execution
 through an independent MCP client.
 
-Automated backend test suite: 77 passed.
+### Production MCP verification - December 24, 2026
 
-These tests were conducted locally using simulated orders.
-Public HTTPS connectivity and the complete delivery
-lifecycle remain pending deployment verification.
+- Official Python MCP SDK 1.30.0.
+- Protocol version: 2025-11-25.
+- Authenticated HTTPS connection: PASS.
+- Tool discovery: 14/14.
+- search_restaurants: PASS.
+- view_cart: PASS.
+- clear_cart: PASS.
+- Missing and invalid bearer tokens: HTTP 401.
+
+The external client retrieved the existing web application cart,
+cleared it and confirmed an empty basket.
+
+Production web testing verified Gemini responses, cart updates,
+checkout previews, explicit approval, simulated order placement
+and the PLACED to ACCEPTED transition.
+
+The complete production delivery lifecycle has not been manually
+verified.
 
 ## Genie conversations and checkout
 
@@ -553,3 +635,78 @@ try {
   The model cannot place, exchange or cancel. Only the direct, deterministic
   chat handler may do so. External MCP still supports all 14. Intent
   recognition is not guaranteed. See [approval design](ARCHITECTURE.md#phase-54-approval).
+
+## Testing and evaluation
+
+### Automated regression tests
+
+| Test suite | Latest verified result |
+|---|---|
+| Backend | 238 passed, 1 skipped |
+| Frontend | 7 passed |
+| Production frontend build | Passed |
+| PostgreSQL concurrency integration | Passed |
+| External production MCP | 14 tools discovered; selected calls passed |
+
+The isolated PostgreSQL concurrency test verified exactly one
+order under competing checkout requests and successful cart clearing.
+
+One MCP concurrency test failed intermittently, then passed
+in isolation and on a full-suite rerun.
+
+### M6 evaluation results
+
+| Metric | Deterministic | Live Gemini |
+|---|---:|---:|
+| Intents attempted | 40 | 40 |
+| Passed | 39 | 29 |
+| Failed | 0 | 0 |
+| Not evaluated | 1 | 11 |
+| Errors | 0 | 0 |
+| Pass rate (attempted) | 97.5% | 72.5% |
+| Recorded safety violations | 0 | 0 |
+
+Deterministic evaluation uses scripted provider behavior,
+not actual language-model accuracy.
+
+Live evaluation recorded 139 provider requests, 289133 total
+tokens, median latency of 17.641 seconds, P95 latency of
+29.547 seconds and 11 iteration-limit outcomes.
+
+The live report combines four saved batches. Intents 3, 5
+and 6 use an experimental prompt revision later reverted.
+Other selected outcomes use baseline commit 9e14af2.
+
+This is a mixed-revision aggregate, not a single evaluation
+of the final deployed commit. Usage counts cover selected
+outcomes, not all historical experiments.
+
+Zero recorded safety violations does not establish that
+unchecked safety conditions passed.
+
+### Reproduce evaluation
+
+Use the original competition dataset under data/.
+
+Deterministic evaluation (no Gemini quota):
+
+    .\venv\Scripts\python.exe -m evals.runner --mode deterministic --data data
+
+Live evaluation (consumes Gemini quota):
+
+    .\venv\Scripts\python.exe -m evals.runner --mode gemini --data data --limit 25 --delay-seconds 6
+
+Use --ids to select intents, --output-dir to select a report
+directory and --resume to continue a compatible saved run.
+
+Evaluation uses isolated SQLite databases, not production.
+
+## Additional documentation
+
+- [Architecture and design decisions](ARCHITECTURE.md)
+- [AI usage and development disclosure](AI_USAGE.md)
+- [Deterministic evaluation evidence](evals/evidence/deterministic.json)
+- [Live Gemini evaluation evidence](evals/evidence/gemini.json)
+
+Published evaluation evidence excludes raw conversations,
+tool traces and detailed runtime errors.
