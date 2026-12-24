@@ -50,7 +50,8 @@ def command(message: str, private: bool, pending: bool):
             return Command("clarify")
     if private:
         return Command("clarify")
-    if text in {"checkout", "check out", "preview", "preview order", "preview my order",
+    if text in {"checkout", "check out", "checkout my cart", "checkout the cart",
+                "check out my cart", "check out the cart", "preview", "preview order", "preview my order",
                 "place order", "place my order", "place the order", "order now"}:
         return Command("preview")
     if text in {"yes", "confirm", "yes confirm", "yes, confirm", "confirm order", "confirm my order"}:

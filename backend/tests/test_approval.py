@@ -429,3 +429,19 @@ def test_consistent_redaction_and_reduced_false_positives(chat, client, engine):
     assert streamed.status_code == 200
     assert "synth:pass" not in streamed.text
     assert "[private content omitted]" in streamed.text
+
+
+@pytest.mark.parametrize("phrase", [
+    "Checkout my cart.",
+    "Checkout the cart.",
+    "Check out my cart.",
+    "Please check out the cart.",
+])
+def test_natural_checkout_requests_preview(cart_id, chat, client, phrase):
+    result = chat(phrase, cid=cart_id)
+
+    assert not result["error"]
+    assert result["provider_requests"] == 0
+    assert result["approval"]["stage"] == "awaiting_approval"
+    assert result["approval"]["required_action"] == "confirm"
+    assert client.get("/api/cart", headers=chat.auth).json()["items"]

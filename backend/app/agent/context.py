@@ -118,6 +118,7 @@ def resolve(db, user, policy, recent):
     elif (text.startswith("add ") and "address" not in text
           and (policy.resumed or not re.search(r"\bd\d{4}\b", text)
                or re.search(r"\(d\d{4}\)", text)
+               or re.search(r",\s*d\d{4}\b", text)
                or re.match(r"add \S+ (?:of )?d\d{4}\b", text))):
         target = re.sub(r" to (?:the |my )?cart$", "", text[4:]).removeprefix("the ")
         quantity = 1
@@ -127,9 +128,9 @@ def resolve(db, user, policy, recent):
             target = rest.removeprefix("of ")
         if not 1 <= quantity <= 50 or re.match(r"[+\-\d]", target):
             return message, "What whole quantity from 1 to 50 should I add?"
-        if named := re.fullmatch(r"(.+) \((d\d{4})\)", target):
-            dish = db.get(Dish, named[2].upper())
-            if not dish or dish.name.casefold() != named[1]:
+        if named := re.fullmatch(r"(.+?)(?: \((d\d{4})\)|,\s*(d\d{4}),?)", target):
+            dish = db.get(Dish, (named[2] or named[3]).upper())
+            if not dish or dish.name.casefold() != named[1].strip():
                 return message, "The dish name and ID don't match. Which dish ID should I add?"
             choices = [dish.id]
         elif re.fullmatch(r"d\d{4}", target):
