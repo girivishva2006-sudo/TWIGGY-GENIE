@@ -26,8 +26,9 @@ build/
 *.db
 *.sqlite3
 
-# Local datasets (do not commit)
+# Local datasets and generated eval reports (do not commit)
 /data/
+/evals/results/
 
 # IDE and OS
 .vscode/
