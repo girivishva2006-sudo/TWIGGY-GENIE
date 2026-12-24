@@ -1,6 +1,7 @@
 """Only the current user's text may update constraints. Never parse model/tool/history text."""
 import re
 from typing import Literal
+from uuid import UUID
 
 from pydantic import Field
 
@@ -60,15 +61,84 @@ class Clarify(ValueError):
 # UUIDs include checkout capabilities. Suppress the whole message for credential-like
 # content, including labelled/quoted values, rather than trying to isolate the secret.
 PRIVATE = re.compile(
-    r"(?i)\b(?:bearer|authorization|password|jwt|token|(?:gemini[_ -]?)?api[_ -]?key|"
-    r"confirmation[_ -]?id|secret|credentials?)\b|eyJ[\w-]+\.[\w-]+\.[\w-]+|"
-    r"AIza[\w-]+|sk-[\w-]{8,}|[a-f0-9]{8}(?:-?[a-f0-9]{4}){3}-?[a-f0-9]{12}|"
-    r"[a-z0-9_+/=-]{32,}|://\S+:\S+@|\x00"
+    r"(?i)\b(?:bearer|authorization|passw(?:or)?d|jwt|(?:gemini[_ -]?|x-goog-)?api[_ -]?key|"
+    r"confirmation[_ -]?id|credentials?|private[_ -]?key|(?:migration_)?(?:database|db)[_ -]?url|"
+    r"connection[_ -]?string|(?:jwt|client|app|api|auth|session|private|access|refresh|id)"
+    r"[_ -]?(?:secret|token|key))\b|\b(?:secret|token)\s*[:=]|"
+    r"eyJ[\w-]+\.[\w-]+\.[\w-]+|AIza[\w-]+|sk-[\w-]{8,}|gh[pousr]_\w{20,}|AKIA[0-9A-Z]{16}|"
+    r"[a-f0-9]{8}(?:-?[a-f0-9]{4}){3}-?[a-f0-9]{12}|"
+    r"(?<![a-z0-9_+/=-])(?!(?-i:[a-z]+(?:-[a-z]+)+)(?![a-z0-9_+/=-]))[a-z0-9_+/=-]{32,}|"
+    r"postgres(?:ql)?://|://\S+:\S+@|\x00"
 )
+_REDACTED = "[private content omitted]"
+_PRIVATE_KEYS = frozenset({"confirmation_id", "description", "fingerprint"})
+_ORDER_TOOLS = frozenset({"place_order", "track_order", "cancel_order"})
 
 
 def visible(text: str) -> str:
-    return "[private content omitted]" if PRIVATE.search(text) else text
+    return _REDACTED if PRIVATE.search(text) else text
+
+
+def safe_uuid(value: str) -> str | None:
+    try:
+        return str(UUID(value))
+    except (ValueError, AttributeError, TypeError):
+        return None
+
+
+def safe_fields(value, field: str | None = None):
+    """Strip private keys, keep verified UUID IDs, and redact credential-like strings."""
+    if isinstance(value, list):
+        return [safe_fields(item) for item in value]
+    if isinstance(value, dict):
+        return {k: safe_fields(v, k) for k, v in value.items() if k not in _PRIVATE_KEYS}
+    if isinstance(value, str):
+        if field in {"id", "order_id"} and len(value) == 36:
+            parsed = safe_uuid(value)
+            if parsed is not None:
+                return parsed
+        return visible(value)
+    return value
+
+
+def _authorized_uuids(result) -> set[str]:
+    """Collect only owner-scoped resource UUIDs returned by successful tool/service calls."""
+    allowed: set[str] = set()
+    for entry in result.results or ():
+        if not isinstance(entry, dict):
+            continue
+        tool = entry.get("tool")
+        data = entry.get("data")
+        if not isinstance(data, dict):
+            continue
+        if tool in _ORDER_TOOLS or tool == "add_address":
+            if isinstance(data.get("id"), str) and (parsed := safe_uuid(data["id"])):
+                allowed.add(parsed)
+        elif tool == "list_addresses":
+            for row in data.get("addresses") or ():
+                if isinstance(row, dict) and isinstance(row.get("id"), str):
+                    if parsed := safe_uuid(row["id"]):
+                        allowed.add(parsed)
+    return allowed
+
+
+def public_response(result) -> str:
+    """Shared redaction policy for persisted history, REST chat, and SSE streams."""
+    check = result.response
+    for key in _authorized_uuids(result):
+        check = re.sub(re.escape(key), "", check, flags=re.IGNORECASE)
+    return result.response if visible(check) == check else _REDACTED
+
+
+def sanitize_response(result):
+    approval = result.approval
+    if approval is not None:
+        approval = type(approval).model_validate(safe_fields(approval.model_dump(mode="json")))
+    return result.model_copy(update={
+        "response": public_response(result),
+        "results": safe_fields(result.results),
+        "approval": approval,
+    })
 
 
 CURRENCY = r"(?:\u20b9|inr|rs\.?|rupees?)"

@@ -21,7 +21,9 @@ const failures = new Map([
 ])
 
 // Mirror the server's privacy filter for optimistic user messages.
-const privateText = /\b(?:bearer|authorization|password|jwt|token|(?:gemini[_ -]?)?api[_ -]?key|confirmation[_ -]?id|secret|credentials?)\b|eyJ[\w-]+\.[\w-]+\.[\w-]+|AIza[\w-]+|sk-[\w-]{8,}|[a-f0-9]{8}(?:-?[a-f0-9]{4}){3}-?[a-f0-9]{12}|[a-z0-9_+/=-]{32,}|:\/\/\S+:\S+@|\x00/i
+const privateText = /\b(?:bearer|authorization|passw(?:or)?d|jwt|(?:gemini[_ -]?|x-goog-)?api[_ -]?key|confirmation[_ -]?id|credentials?|private[_ -]?key|(?:migration_)?(?:database|db)[_ -]?url|connection[_ -]?string|(?:jwt|client|app|api|auth|session|private|access|refresh|id)[_ -]?(?:secret|token|key))\b|\b(?:secret|token)\s*[:=]|eyJ[\w-]+\.[\w-]+\.[\w-]+|AIza[\w-]+|sk-[\w-]{8,}|gh[pousr]_\w{20,}|AKIA[0-9A-Z]{16}|[a-f0-9]{8}(?:-?[a-f0-9]{4}){3}-?[a-f0-9]{12}|postgres(?:ql)?:\/\/|:\/\/\S+:\S+@|\x00/i
+const isPrivateText = (value: string) => privateText.test(value) ||
+  (value.match(/[A-Za-z0-9_+/=-]{32,}/g) ?? []).some(part => !/^[a-z]+(?:-[a-z]+)+$/.test(part))
 
 export function useChat() {
   const [threads, setThreads] = useState<Summary[]>([])
@@ -152,7 +154,7 @@ export function useChat() {
       let started = false
       const steps: Step[] = []
       let content = ''
-      const past: Message[] = [...messages, { role: 'user', content: command?.startsWith('Preview at address ') ? 'Preview order at selected address' : privateText.test(text) ? '[private content omitted]' : text }]
+      const past: Message[] = [...messages, { role: 'user', content: command?.startsWith('Preview at address ') ? 'Preview order at selected address' : isPrivateText(text) ? '[private content omitted]' : text }]
       const render = () => setMessages([...past, { role: 'assistant', content, steps: [...steps] }])
       if (!command) write('')
       setCommerce(old => ({ cart: old.cart }))

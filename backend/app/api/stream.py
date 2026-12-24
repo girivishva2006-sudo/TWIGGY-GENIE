@@ -9,7 +9,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.responses import StreamingResponse
 
 from ..agent.conversations import converse, release_stream, reserve_stream
-from ..agent.memory import visible
+from ..agent.memory import public_response, safe_fields
 from ..agent.progress import Progress
 from ..core.database import settings
 from ..schemas.stream import (
@@ -18,30 +18,6 @@ from ..schemas.stream import (
 
 HEARTBEAT = 10
 SEND_TIMEOUT = 15
-
-
-def _safe_fields(value, field=None):
-    # All results are already projected by the registry or the approval handler.
-    # Keep public resource IDs, but redact credential-like catalog/address text.
-    if isinstance(value, list):
-        return [_safe_fields(item) for item in value]
-    if isinstance(value, dict):
-        return {k: _safe_fields(v, k) for k, v in value.items()
-                if k not in {"confirmation_id", "description", "fingerprint"}}
-    if isinstance(value, str):
-        if field in {"id", "order_id"} and len(value) == 36:
-            return str(UUID(value))
-        return visible(value)
-    return value
-
-
-def _public_response(result):
-    # Redact before splitting, not per delta. Preserve server-issued order IDs.
-    check = result.response
-    for entry in result.results:
-        if entry["tool"] in ("place_order", "track_order", "cancel_order"):
-            check = check.replace(str(entry["data"]["id"]), "")
-    return result.response if visible(check) == check else "[private content omitted]"
 
 
 class ChatStream(StreamingResponse):
@@ -65,11 +41,11 @@ class ChatStream(StreamingResponse):
         data = body["data"]
         for key in ("cart", "approval"):
             if key in data:
-                data[key] = _safe_fields(data[key])
+                data[key] = safe_fields(data[key])
         if data.get("result"):
             result = data["result"]
-            result["results"] = _safe_fields(result["results"])
-            result["approval"] = _safe_fields(result["approval"])
+            result["results"] = safe_fields(result["results"])
+            result["approval"] = safe_fields(result["approval"])
         encoded = json.dumps(body, separators=(",", ":"), allow_nan=False)
         return f"id: {self.sequence}\nevent: {payload.type}\ndata: {encoded}\n\n"
 
@@ -82,7 +58,7 @@ class ChatStream(StreamingResponse):
             self.finished = True
             if result.approval and result.approval.required_action:
                 await emit(ApprovalRequired(approval=result.approval))
-            text = _public_response(result)
+            text = public_response(result)
             result = result.model_copy(update={"response": text})
             for offset in range(0, len(text), 160):
                 await emit(ResponseDelta(text=text[offset:offset + 160]))

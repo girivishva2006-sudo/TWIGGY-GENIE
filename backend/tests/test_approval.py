@@ -346,3 +346,86 @@ def test_high_value_without_profile_overrun(cart_id, chat, client):
     assert not purchased(client, chat)
     assert chat("Confirm high value", cid=cart_id)["approval"]["stage"] == "completed"
     assert len(purchased(client, chat)) == 1
+
+
+def test_history_preserves_order_receipts_and_redacts_foreign_uuids(cart_id, chat, client, engine):
+    address = client.post("/api/addresses", headers=chat.auth,
+                          json={"address": "12 MG Road", "city": "Bangalore"}).json()["id"]
+    preview = chat(f"Preview at address {address}", cid=cart_id)
+    assert preview["approval"]["preview"]["delivery"]["id"] == address
+    with Session(engine) as db:
+        token = str(db.scalar(select(Confirmation.id).where(Confirmation.active)))
+    order = chat("Yes, confirm.", cid=cart_id)
+    order_id = order["approval"]["order_id"]
+    replay = chat("Yes, confirm.", cid=cart_id)
+    tracked = chat(f"Track order {order_id}", cid=cart_id)
+    cancelled = chat(f"Cancel order {order_id}", cid=cart_id)
+    assert replay["error"] == "already_completed" and order_id in replay["response"]
+    assert order_id in tracked["response"] and "PLACED" in tracked["response"]
+    assert order_id in cancelled["response"] and "CANCELLED" in cancelled["response"]
+
+    # Cross-user and confirmation UUID attempts must never persist in history.
+    stranger = evaluation(client)
+    other_cid = client.post(CHAT, headers=stranger,
+                            json={"message": f"Track order {order_id}"}).json()["conversation_id"]
+    other_history = client.get(f"{ROOT}/{other_cid}", headers=stranger).json()["messages"]
+    assert other_history[0]["content"] == "[private content omitted]"
+    assert order_id not in json.dumps(other_history)
+
+    probe = chat(f"Track order {token}", cid=cart_id)
+    assert probe["error"] == "order_missing"
+    messages = client.get(f"{ROOT}/{cart_id}", headers=chat.auth).json()["messages"]
+    contents = [m["content"] for m in messages]
+    assert "Preview order at selected address" in contents
+    assert order["response"] in contents
+    assert replay["response"] in contents
+    assert f"Track order {order_id}" in contents and tracked["response"] in contents
+    assert f"Cancel order {order_id}" in contents and cancelled["response"] in contents
+    assert token not in json.dumps(messages) and contents[-2] == "[private content omitted]"
+
+
+def test_consistent_redaction_and_reduced_false_positives(chat, client, engine):
+    from backend.app.agent.memory import visible
+    from .test_stream import STREAM
+
+    # Legitimate commerce phrases should not be falsely redacted.
+    for safe in (
+        "Secret Spice Kitchen",
+        "Show me the token number for my meal",
+        "south-indian-vegetarian-restaurant-extended",
+        "Order from Chef's Secret Masala tonight",
+    ):
+        assert visible(safe) == safe
+
+    # Synthetic confidential strings must stay redacted.
+    for secret in (
+        "password=synthetic-pass",
+        "Authorization: Bearer synthetic-tok",
+        "GEMINI_API_KEY=synthetic-key",
+        "x-goog-api-key: synthetic",
+        "jwt_secret=synthetic",
+        "session_token=synthetic",
+        "secret=synthetic",
+        "token: synthetic",
+        "postgresql://user:pass@localhost:5432/db",
+        "postgres://db.example/app",
+        "AIzaSySyntheticKeyValue123456",
+        "sk-synthetic123456",
+        "eyJabc.def.ghi",
+        "0123456789abcdef0123456789abcdef",
+        "AbCdEf-GhIjKl-MnOpQr-StUvWxYz0123",
+    ):
+        assert visible(secret) == "[private content omitted]", secret
+
+    # REST chat and SSE stream apply the same redaction to catalog/delivery text.
+    with Session(engine) as db, db.begin():
+        db.get(Restaurant, "R001").name = "Secret Spice Kitchen"
+        db.get(Dish, "D0001").name = "postgresql://synth:pass@db.local/app"
+    rest = chat("Menu", MENU, DONE)
+    assert rest["response"] == "[private content omitted]"
+    assert "synth:pass" not in json.dumps(rest)
+    chat.script.steps = [MENU, DONE]
+    streamed = client.post(STREAM, headers=chat.auth, json={"message": "Menu"})
+    assert streamed.status_code == 200
+    assert "synth:pass" not in streamed.text
+    assert "[private content omitted]" in streamed.text

@@ -361,3 +361,33 @@ def test_stream_previews_do_not_grant_model_authority(client, agent, send):
     assert send("Checkout", cid=cid)[-1]["code"] == "maximum_exceeded"
     assert not client.get("/api/orders", headers=agent.auth).json()
     assert not agent.script.histories
+
+
+def test_safe_fields_malformed_uuid_and_address_responses(client, agent, send):
+    from backend.app.agent.memory import safe_fields
+    from .test_conversations import ROOT
+
+    malformed = "not-a-valid-uuid-string-of-36-chars!"
+    assert len(malformed) == 36
+    cleaned = safe_fields({
+        "id": malformed,
+        "order_id": malformed,
+        "confirmation_id": "must-be-dropped",
+        "fingerprint": "must-be-dropped",
+        "description": "must-be-dropped",
+        "note": "postgresql://synth:pass@host/db",
+    })
+    assert "confirmation_id" not in cleaned and "fingerprint" not in cleaned and "description" not in cleaned
+    assert cleaned["note"] == "[private content omitted]"
+    assert cleaned["id"] == "[private content omitted]"
+
+    created = client.post("/api/addresses", headers=agent.auth,
+                          json={"address": "42 Secret Spice Lane", "city": "Bangalore"}).json()
+    addr_id = created["id"]
+    events = send("Show my addresses", Call("list_addresses", {}), DONE)
+    final = events[-1]["result"]
+    assert addr_id in final["response"] and "42 Secret Spice Lane" in final["response"]
+    history = client.get(f"{ROOT}/{final['conversation_id']}", headers=agent.auth).json()["messages"]
+    assert history[-1]["content"] == final["response"]
+    rest = agent(Call("list_addresses", {}), DONE).json()
+    assert rest["response"] == final["response"]

@@ -33,6 +33,7 @@ class Policy:
     another: bool = False
     preferences_changed: bool = False
     invalidated_checkout: bool = False
+    history_ref: tuple[str, UUID] | None = None
 
     def allows_write(self, call, results):
         """A menu result or previous turn is never authorization for a new write."""

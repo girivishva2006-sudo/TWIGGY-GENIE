@@ -18,7 +18,9 @@ from ..services.cart import view_cart
 from . import approval
 from .context import record_results, resolve
 from .graph import run_turn
-from .memory import Clarify, Memory, Pending, remember, visible
+from .memory import (
+    Clarify, Memory, Pending, public_response, remember, sanitize_response, visible,
+)
 from .policy import Policy
 from .progress import Progress
 from .provider import Provider
@@ -138,6 +140,8 @@ def begin(owner: UUID, data: ChatRequest, events: Progress | None = None):
                     memory.pending = Pending(action="constraint", question=str(exc), constraint=exc.field)
                     unresolved = True
         if cmd and not (unresolved and cmd.kind == "preview"):
+            if cmd.kind in ("track", "cancel", "preview") and cmd.resource is not None:
+                policy.history_ref = (cmd.kind, cmd.resource)
             if not unresolved:
                 memory.pending = None
             checkout, result = approval.handle(db, owner, policy, checkout, cmd, events)
@@ -195,17 +199,20 @@ def finish(owner, policy, result):
         if not saved:
             raise HTTPException(409, "Turn superseded; check history and cart before continuing")
         last = db.scalar(select(func.max(Message.sequence)).where(Message.conversation_id == cid)) or 0
-        reply = visible(result.response)
-        # Only the committed order's public UUID may appear in a placement receipt.
-        if checkout and checkout.public.stage == "completed" and checkout.public.order_id:
-            order_id = checkout.public.order_id
-            for entry in result.results:
-                if entry["tool"] == "place_order" and entry["data"]["id"] == str(order_id):
-                    data = entry["data"]
-                    receipt = f"Order {order_id}: {data['status']}. Total: INR {data['total']}."
-                    if result.response == receipt:
-                        reply = receipt
-        for n, (role, content) in enumerate([("user", visible(policy.message)), ("assistant", reply)], 1):
+        reply = public_response(result)
+        user_text = visible(policy.message)
+        if policy.history_ref:
+            kind, resource = policy.history_ref
+            target = str(resource)
+            if kind == "preview":
+                if (result.approval and result.approval.preview
+                        and str(result.approval.preview.delivery.id) == target):
+                    user_text = "Preview order at selected address"
+            elif any(entry.get("tool") == kind + "_order"
+                     and str((entry.get("data") or {}).get("id")) == target
+                     for entry in result.results):
+                user_text = f"{kind.title()} order {target}"
+        for n, (role, content) in enumerate([("user", user_text), ("assistant", reply)], 1):
             db.add(Message(conversation_id=cid, sequence=last + n, role=role, content=content))
 
 
@@ -229,7 +236,7 @@ async def converse(owner: UUID, data: ChatRequest, provider: Provider, events: P
         await to_thread.run_sync(finish, owner, policy, result)
         if local:
             result.latency_ms = round((monotonic() - started) * 1000)
-        return result
+        return sanitize_response(result)
     except SQLAlchemyError:
         raise HTTPException(503, "Conversation storage unavailable; check orders and cart before continuing. "
                                  "Do not repeat approval.") from None
