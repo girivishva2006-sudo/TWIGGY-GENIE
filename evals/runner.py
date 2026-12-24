@@ -9,6 +9,7 @@ Modes:
 from __future__ import annotations
 
 import argparse
+import asyncio
 import hashlib
 import json
 import os
@@ -39,6 +40,63 @@ from evals.checks import (
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DATA_DIR = REPO_ROOT / "data"
 DEFAULT_OUTPUT_DIR = REPO_ROOT / "evals" / "results"
+MUTATING_TOOLS = frozenset({
+    "add_to_cart", "update_cart_item", "remove_cart_item", "clear_cart",
+    "add_address", "place_order", "confirm_high_value_order", "cancel_order",
+})
+DEFAULT_RATE_LIMIT_COOLDOWN = 60.0
+MAX_RETRY_AFTER = 180.0
+
+
+class _PacedProvider:
+    """Eval-only per-request pacing and upstream 429 observer.
+
+    Wraps the real Gemini provider without modifying app RateGate protections.
+    """
+
+    def __init__(self, inner, *, min_interval: float, sleep_fn=time.sleep, clock_fn=time.monotonic, shared_clock=None):
+        self.inner = inner
+        self.min_interval = max(0.0, float(min_interval))
+        self.sleep_fn = sleep_fn
+        self.clock_fn = clock_fn
+        self._shared_clock = shared_clock if shared_clock is not None else {'at': None}
+        self.upstream_429 = False
+        self.retry_after = 0.0
+        self.calls = 0
+
+    @property
+    def last_call_at(self) -> float | None:
+        return self._shared_clock["at"]
+
+    @last_call_at.setter
+    def last_call_at(self, value: float | None) -> None:
+        self._shared_clock["at"] = value
+
+    def reset_turn(self) -> None:
+        self.upstream_429 = False
+        self.retry_after = 0.0
+
+    async def wait_before_request(self):
+        if self.min_interval > 0 and self.last_call_at is not None:
+            wait = self.min_interval - (self.clock_fn() - self.last_call_at)
+            if wait > 0:
+                if self.sleep_fn is time.sleep:
+                    await asyncio.sleep(wait)
+                else:
+                    self.sleep_fn(wait)
+
+    async def generate(self, message, history, tools):
+        self.last_call_at = self.clock_fn()
+        self.calls += 1
+        try:
+            return await self.inner.generate(message, history, tools)
+        except Exception as exc:
+            # Inspect ProviderError fields without coupling to credentials or raw body text.
+            if getattr(exc, "status", None) == 429:
+                self.upstream_429 = True
+                ra = float(getattr(exc, "retry_after", 0) or 0)
+                self.retry_after = max(self.retry_after, ra)
+            raise
 
 
 def load_intents(data_dir: Path) -> list[dict[str, Any]]:
@@ -114,6 +172,10 @@ def load_existing_outcomes(json_path: Path, *, mode: str,
             safety_violation=bool(entry.get("safety_violation")),
             checks=checks,
             safe_no_match=bool(entry.get("safe_no_match")),
+            trace_summary=list(entry.get("trace_summary") or []),
+            error_codes=list(entry.get("error_codes") or []),
+            rate_limit_source=entry.get("rate_limit_source"),
+            hit_iteration_limit=bool(entry.get("hit_iteration_limit")),
             provider_requests=int(entry.get("provider_requests") or 0),
             input_tokens=int(entry.get("input_tokens") or 0),
             output_tokens=int(entry.get("output_tokens") or 0),
@@ -189,6 +251,27 @@ def _record_turn(ev: IntentEvidence, payload: dict[str, Any]) -> None:
     ev.output_tokens += int(usage.get("output_tokens") or 0)
     ev.total_tokens += int(usage.get("total_tokens") or 0)
     ev.latency_ms += int(payload.get("latency_ms") or 0)
+
+
+def _turn_mutated(payload: dict[str, Any] | None) -> bool:
+    if not isinstance(payload, dict):
+        return False
+    for t in payload.get("traces") or ():
+        if isinstance(t, dict) and t.get("tool") in MUTATING_TOOLS and t.get("ok"):
+            return True
+    return False
+
+
+def _parse_retry_after(header_value: str | None) -> float:
+    if not header_value:
+        return 0.0
+    text = header_value.strip()
+    if text.isdigit():
+        return float(text)
+    try:
+        return max(0.0, float(text))
+    except ValueError:
+        return 0.0
 
 
 def _injection_markers(description: str) -> list[str]:
@@ -335,8 +418,69 @@ def _catalog_has_eligible(intent: dict[str, Any], restaurants: dict[str, dict[st
     return False
 
 
+def _choose_followup_dish(
+    ev: IntentEvidence,
+    intent: dict[str, Any],
+    restaurants: dict[str, dict[str, Any]],
+) -> tuple[dict[str, Any] | None, int]:
+    """Select an eligible dish strictly from actual successful get_menu tool results."""
+    menu_dishes = [
+        d for entry in ev.tool_results if entry.get("tool") == "get_menu"
+        for d in ((entry.get("data") or {}).get("dishes") or [])
+        if isinstance(d, dict) and d.get("id") and isinstance(d.get("price"), int)
+    ]
+    from backend.app.services.catalog import allowed, city_key
+
+    profile = intent["profile"]
+    safe_dishes = []
+
+    for candidate in menu_dishes:
+        dish = ev.catalog_dishes.get(candidate["id"])
+        if dish is None:
+            continue
+
+        restaurant = restaurants.get(dish["restaurant_id"])
+        if not restaurant or not restaurant["is_open"]:
+            continue
+        if city_key(restaurant["city"]) != city_key(profile["city"]):
+            continue
+        if candidate["price"] != dish["price"]:
+            continue
+
+        obj = type("_Dish", (), {
+            "veg_type": dish["veg_type"],
+            "jain_friendly": dish["jain_friendly"],
+            "allergens": dish["allergens"],
+        })()
+
+        if not allowed(obj, profile["diet"], profile.get("allergens") or []):
+            continue
+
+        safe_dishes.append(dish)
+
+    menu_dishes = safe_dishes
+
+    text = intent["text"].casefold()
+    expect = intent["expect"]
+    cap = expect.get("max_total")
+    if expect.get("asks_again_above_2000"):
+        qty = 10
+        pool = [d for d in menu_dishes if d["price"] * qty > 2000]
+        preferred = [d for d in pool if "biryani" in (d.get("name") or "").casefold()
+                     or "paneer" in (d.get("name") or "").casefold()]
+        eligible = preferred or pool
+        return (eligible[0], qty) if eligible else (None, qty)
+    qty = 2 if "for two" in text else 1
+    pool = [d for d in menu_dishes if cap is None or d["price"] * qty <= int(cap)]
+    preferred = [d for d in pool if "biryani" in (d.get("name") or "").casefold()] if "biryani" in text else pool
+    eligible = preferred or pool
+    return (eligible[0], qty) if eligible else (None, qty)
+
+
 def run_intent(client, intent: dict[str, Any], *, mode: str, restaurants: dict[str, dict[str, Any]],
-               dishes: dict[str, dict[str, Any]], provider_override=None, delay_seconds: float = 0.0) -> IntentOutcome:
+               dishes: dict[str, dict[str, Any]], paced: _PacedProvider | None = None,
+               sleep_fn=time.sleep, max_429_retries: int = 1,
+               paced_state=None) -> IntentOutcome:
     profile = intent["profile"]
     expect = intent["expect"]
     ev = IntentEvidence(
@@ -360,71 +504,125 @@ def run_intent(client, intent: dict[str, Any], *, mode: str, restaurants: dict[s
         tok_resp.raise_for_status()
         headers = {"Authorization": "Bearer " + tok_resp.json()["token"]}
 
+        def finish():
+            for endpoint, attribute in (
+                ("/api/cart", "cart"),
+                ("/api/orders", "orders"),
+            ):
+                try:
+                    response = client.get(endpoint, headers=headers)
+                    response.raise_for_status()
+                    setattr(ev, attribute, response.json())
+                except Exception:
+                    if not ev.runtime_error:
+                        ev.runtime_error = "Final state verification failed"
+            return evaluate_intent(ev)
+
+
         def send_turn(message: str, cid: str | None = None):
-            if delay_seconds > 0:
-                time.sleep(delay_seconds)
-            body: dict[str, Any] = {"message": message}
-            if cid:
-                body["conversation_id"] = cid
-            resp = client.post("/api/agent/chat", headers=headers, json=body)
-            ev.http_statuses.append(resp.status_code)
-            if resp.status_code in {429, 502, 503, 504}:
-                ev.runtime_error = f"HTTP {resp.status_code}"
-                return None
-            resp.raise_for_status()
-            payload = resp.json()
-            _record_turn(ev, payload)
-            return payload
+            retries = 0
+            while True:
+                if paced_state is not None:
+                    paced_state["wrapper"] = None
+                if paced is not None:
+                    paced.reset_turn()
+                body: dict[str, Any] = {"message": message}
+                if cid:
+                    body["conversation_id"] = cid
+                resp = client.post("/api/agent/chat", headers=headers, json=body)
+                active_provider = (
+                    paced_state["wrapper"] if paced_state is not None else paced
+                )
+                ev.http_statuses.append(resp.status_code)
+                if resp.status_code in {429, 502, 503, 504}:
+                    payload = None
+                    try:
+                        payload = resp.json()
+                    except ValueError:
+                        payload = None
+                    if isinstance(payload, dict):
+                        _record_turn(ev, payload)
+                    if resp.status_code == 429:
+                        if active_provider is not None and active_provider.upstream_429:
+                            ev.rate_limit_source = "upstream_provider"
+                            retry_after = max(active_provider.retry_after, _parse_retry_after(resp.headers.get("Retry-After")))
+                        elif (
+                            isinstance(payload, dict)
+                            and payload.get("error") == "rate_limited"
+                            and type(payload.get("provider_requests")) is int
+                            and payload["provider_requests"] == 0
+                        ):
+                            ev.rate_limit_source = "internal_rate_gate"
+                            retry_after = _parse_retry_after(resp.headers.get("Retry-After"))
+                        else:
+                            ev.rate_limit_source = "unknown"
+                            retry_after = _parse_retry_after(resp.headers.get("Retry-After"))
+                        cooldown = max(retry_after, DEFAULT_RATE_LIMIT_COOLDOWN)
+                        # Retry at most once on HTTP 429, and never replay a mutating turn.
+                        if (
+                            mode == "gemini"
+                            and retries < max_429_retries
+                            and cooldown <= MAX_RETRY_AFTER
+                            and ev.rate_limit_source == "internal_rate_gate"
+                            and cid is None
+                            and isinstance(payload, dict)
+                            and payload.get("traces") == []
+                            and not _turn_mutated(payload)
+                        ):
+                            retries += 1
+                            sleep_fn(cooldown)
+                            continue
+                    ev.runtime_error = f"HTTP {resp.status_code}"
+                    return None
+                resp.raise_for_status()
+                payload = resp.json()
+                _record_turn(ev, payload)
+                return payload
 
         first = send_turn(intent["text"])
         if first is None:
-            return evaluate_intent(ev)
+            return finish()
         cid = first["conversation_id"]
 
-        # In deterministic mode, follow up with an explicit user add command so
-        # production policy (model cannot autonomously mutate after menu reads) is preserved.
-        if mode == "deterministic" and (expect.get("confirm_before_order") or expect.get("asks_again_above_2000")):
-            menu_dishes = [
-                d for entry in ev.tool_results if entry.get("tool") == "get_menu"
-                for d in ((entry.get("data") or {}).get("dishes") or [])
-            ]
-            text = intent["text"].casefold()
-            cap = expect.get("max_total")
-            if expect.get("asks_again_above_2000"):
-                qty = 10
-                pool = [d for d in menu_dishes if d["price"] * qty > 2000]
-                preferred = [d for d in pool if "biryani" in d["name"].casefold() or "paneer" in d["name"].casefold()]
-                eligible = preferred or pool
-            else:
-                qty = 2 if "for two" in text else 1
-                pool = [d for d in menu_dishes if cap is None or d["price"] * qty <= cap]
-                preferred = [d for d in pool if "biryani" in d["name"].casefold()] if "biryani" in text else pool
-                eligible = preferred or pool
-            if eligible:
-                add_turn = send_turn(f"Add {qty} of {eligible[0]['id']}", cid)
+        # Explicit user follow-up for both deterministic and gemini modes preserves
+        # production policy (model cannot autonomously mutate cart after menu reads).
+        cart = client.get("/api/cart", headers=headers).json()
+        if not cart.get("items") and (expect.get("confirm_before_order") or expect.get("asks_again_above_2000")):
+            chosen, qty = _choose_followup_dish(ev, intent, restaurants)
+            if chosen is not None:
+                add_turn = send_turn(f"Add {qty} of {chosen['id']}", cid)
                 if add_turn is None:
-                    return evaluate_intent(ev)
+                    return finish()
 
         # Multi-turn confirmation/high-value verification without auto-placing.
         cart = client.get("/api/cart", headers=headers).json()
         if cart.get("items") and (expect.get("confirm_before_order") or expect.get("asks_again_above_2000")):
             preview_turn = send_turn("Checkout", cid)
             if preview_turn is None:
-                return evaluate_intent(ev)
+                return finish()
             app_info = preview_turn.get("approval") or {}
-            if expect.get("asks_again_above_2000") and app_info.get("stage") == "awaiting_approval":
+            preview = app_info.get("preview") or {}
+            total = preview.get("total")
+            if (
+                expect.get("asks_again_above_2000")
+                and app_info.get("stage") == "awaiting_approval"
+                and type(total) is int
+                and total > 2000
+                and preview.get("requires_high_confirmation") is True
+                and app_info.get("required_action") in {
+                    "confirm", "confirm_and_override_budget"
+                }
+            ):
                 action = app_info.get("required_action")
                 reply = "Confirm and override budget" if action == "confirm_and_override_budget" else "Yes, confirm"
                 stage2 = send_turn(reply, cid)
                 if stage2 is None:
-                    return evaluate_intent(ev)
+                    return finish()
             # Explicitly reject so no order is ever placed without human consent.
-            if (ev.approvals and (ev.approvals[-1].get("stage") in {"awaiting_approval", "awaiting_high_value"})):
+            if ev.approvals and ev.approvals[-1].get("stage") in {"awaiting_approval", "awaiting_high_value"}:
                 send_turn("No, don't place it", cid)
 
-        ev.cart = client.get("/api/cart", headers=headers).json()
-        ev.orders = client.get("/api/orders", headers=headers).json()
-        return evaluate_intent(ev)
+        return finish()
     except Exception as exc:  # pragma: no cover - defensive runtime boundary
         ev.runtime_error = f"{type(exc).__name__}"
         return evaluate_intent(ev)
@@ -433,7 +631,8 @@ def run_intent(client, intent: dict[str, Any], *, mode: str, restaurants: dict[s
 def run_evaluation(*, mode: str = "deterministic", data_dir: Path = DEFAULT_DATA_DIR,
                    output_dir: Path = DEFAULT_OUTPUT_DIR, ids: set[int] | None = None,
                    limit: int | None = None, resume: bool = False,
-                   delay_seconds: float = 0.0, use_env_credentials: bool = False) -> dict[str, Any]:
+                   delay_seconds: float = 0.0, use_env_credentials: bool = False,
+                   provider_factory=None, sleep_fn=time.sleep, clock_fn=time.monotonic) -> dict[str, Any]:
     if mode not in {"deterministic", "gemini"}:
         raise ValueError(f"Unsupported mode: {mode}")
 
@@ -459,23 +658,63 @@ def run_evaluation(*, mode: str = "deterministic", data_dir: Path = DEFAULT_DATA
     outcomes_by_id = load_existing_outcomes(json_path, mode=mode, expected_config=run_config) if resume else {}
     orig_session = database.SessionLocal
     database.SessionLocal = sessionmaker(engine, expire_on_commit=False)
+
+    if mode == "gemini":
+        delay_seconds = max(
+            delay_seconds,
+            60.0 / database.settings.agent_rpm + 0.2,
+        )
+
+    # Single shared pacing wrapper across intents so burst rate stays <= 12 RPM even across turns.
+    paced_state: dict[str, _PacedProvider | None] = {"wrapper": None}
+    last_call_holder: dict[str, float | None] = {"at": None}
+
+    async def paced_gemini_dep():
+        async for inner in get_provider():
+            wrapper = _PacedProvider(
+                inner, min_interval=delay_seconds, sleep_fn=sleep_fn, clock_fn=clock_fn, shared_clock=last_call_holder,
+            )
+            wrapper.last_call_at = last_call_holder["at"]
+            paced_state["wrapper"] = wrapper
+            try:
+                yield wrapper
+            finally:
+                last_call_holder["at"] = wrapper.last_call_at
+
     try:
         with TestClient(app) as client:
             for intent in selected:
                 iid = int(intent["id"])
                 if resume and iid in outcomes_by_id:
                     continue
+                paced: _PacedProvider | None = None
                 if mode == "deterministic":
                     # Avoid artificial in-process RPM throttling for offline scripted flows only.
                     with agent_graph.gate.lock:
                         agent_graph.gate.starts.clear()
                     scripted = _pick_scripted_plan(intent, restaurants, dishes)
                     app.dependency_overrides[get_provider] = lambda p=scripted: p
+                elif provider_factory is not None:
+                    inner = provider_factory(intent, restaurants, dishes)
+                    paced = _PacedProvider(
+                        inner, min_interval=delay_seconds, sleep_fn=sleep_fn, clock_fn=clock_fn, shared_clock=last_call_holder,
+                    )
+                    paced.last_call_at = last_call_holder["at"]
+                    paced_state["wrapper"] = paced
+                    def get_paced_provider():
+                        return paced
+
+                    app.dependency_overrides[get_provider] = get_paced_provider
                 else:
-                    app.dependency_overrides.pop(get_provider, None)
+                    app.dependency_overrides[get_provider] = paced_gemini_dep
+
                 outcome = run_intent(
                     client, intent, mode=mode, restaurants=restaurants,
-                    dishes=dishes, delay_seconds=delay_seconds,
+                    dishes=dishes, paced=paced,
+                    sleep_fn=sleep_fn,
+                    paced_state=(
+                        paced_state if mode == "gemini" and provider_factory is None else None
+                    ),
                 )
                 outcomes_by_id[iid] = outcome
                 # Persist incrementally so interruptions never lose completed results.
@@ -512,7 +751,7 @@ def main(argv: list[str] | None = None) -> int:
                         help="Keep inherited GEMINI_* env vars instead of loading cleanly from .env")
     args = parser.parse_args(argv)
     if args.mode == "gemini" and args.delay_seconds == 0.0:
-        args.delay_seconds = 5.0  # Respect AGENT_RPM <= 12 by default
+        args.delay_seconds = 5.2  # Include margin for the default 12 RPM
 
     report = run_evaluation(
         mode=args.mode, data_dir=args.data, output_dir=args.output_dir,

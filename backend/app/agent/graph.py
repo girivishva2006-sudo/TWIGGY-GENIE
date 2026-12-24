@@ -77,6 +77,15 @@ async def model(state: State, runtime: Runtime[Turn]):
     for attempt in range(2):
         if turn.remaining() <= 0:
             return {"error": "turn_timeout"}
+        wait_before_request = getattr(turn.provider, "wait_before_request", None)
+        if callable(wait_before_request):
+            try:
+                async with asyncio.timeout(turn.remaining()):
+                    await wait_before_request()
+            except TimeoutError:
+                return {"error": "turn_timeout"}
+        if turn.remaining() <= 0:
+            return {"error": "turn_timeout"}
         if not gate.take():
             return {"error": "rate_limited"}
         if turn.events:
