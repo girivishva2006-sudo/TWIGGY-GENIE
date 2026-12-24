@@ -26,6 +26,9 @@ build/
 *.db
 *.sqlite3
 
+# Local datasets (do not commit)
+/data/
+
 # IDE and OS
 .vscode/
 .idea/
