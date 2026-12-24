@@ -34,6 +34,11 @@ class Settings(DatabaseSettings):
     agent_max_tools: int = Field(default=8, ge=1, le=20)
     agent_rpm: int = Field(default=12, ge=1, le=12)
     token_minutes: int = Field(default=60, gt=0, le=1440)
+    signup_rpm: int = Field(default=0, ge=0, le=1000)
+    login_rpm: int = Field(default=0, ge=0, le=1000)
+    eval_token_rpm: int = Field(default=0, ge=0, le=1000)
+    chat_user_rpm: int = Field(default=0, ge=0, le=1000)
+
     mcp_allowed_hosts: list[str] = ["127.0.0.1:8000", "localhost:8000"]
     mcp_allowed_origins: list[str] = ["http://127.0.0.1:8000", "http://localhost:8000"]
 

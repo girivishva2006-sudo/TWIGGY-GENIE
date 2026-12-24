@@ -8,7 +8,8 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from ..core.database import get_db
+from ..core.database import get_db, settings
+from ..core.rate_limit import limiter, client_identity
 from ..core.security import hasher, issue_token, token_subject, verify_password
 from ..models.user import Address, User
 from ..services import addresses as address_service
@@ -44,7 +45,8 @@ Current = Annotated[User, Depends(current_user)]
 
 
 @router.post("/auth/signup", response_model=Token, status_code=201)
-def signup(data: Signup, db: DB):
+def signup(data: Signup, db: DB, request: Request):
+    limiter.check("signup", client_identity(request), settings.signup_rpm)
     user = User(**data.model_dump(exclude={"password"}),
                 password_hash=hasher.hash(data.password.get_secret_value()))
     db.add(user)
@@ -59,7 +61,8 @@ def signup(data: Signup, db: DB):
 
 
 @router.post("/auth/login", response_model=Token)
-def login(data: Credentials, db: DB):
+def login(data: Credentials, db: DB, request: Request):
+    limiter.check("login", client_identity(request), settings.login_rpm)
     user = db.scalar(select(User).where(User.email == data.email, User.is_eval.is_(False)))
     if not verify_password(user.password_hash if user else None, data.password.get_secret_value()):
         raise unauthorized()
@@ -67,7 +70,8 @@ def login(data: Credentials, db: DB):
 
 
 @router.post("/eval/token", response_model=Token)
-def evaluate(data: Evaluation, db: DB):
+def evaluate(data: Evaluation, db: DB, request: Request):
+    limiter.check("eval_token", client_identity(request), settings.eval_token_rpm)
     user = User(**data.model_dump(), is_eval=True, name="Evaluation")
     db.add(user)
     db.commit()

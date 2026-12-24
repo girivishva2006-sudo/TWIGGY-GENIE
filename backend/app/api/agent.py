@@ -10,6 +10,7 @@ from ..agent.conversations import converse, delete_conversation, owned
 from ..models.conversation import Conversation, Message
 from ..agent.provider import Gemini, Provider
 from ..core.database import settings
+from ..core.rate_limit import limiter
 from ..schemas.agent import ChatRequest, ChatResponse, ConversationHistory, ConversationSummary
 from .accounts import DB, Current
 from .stream import ChatStream
@@ -21,6 +22,7 @@ def subject(user: Current, db: DB) -> UUID:
     # Don't hold a connection while waiting for a model or a tool worker.
     owner = user.id
     db.close()
+    limiter.check("chat_user", str(owner), settings.chat_user_rpm)
     return owner
 
 
