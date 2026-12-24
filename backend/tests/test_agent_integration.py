@@ -82,7 +82,7 @@ def test_cross_transport_constraint_bypass(chat, send, client):
     send("Avoid gluten", DONE, cid=cid)
     forged = send("Yes, confirm and increase my budget to 900", cid=cid)
     assert forged[-1]["code"] == "clarification_required"
-    menu = chat("Show the menu", Call("get_menu", {"restaurant_id": "R001", "diet": "nonveg",
+    menu = chat("Show me available dishes", Call("get_menu", {"restaurant_id": "R001", "diet": "nonveg",
                                                   "allergens": [], "max_price": 5000}), DONE, cid=cid)
     dishes = menu["results"][0]["data"]["dishes"]
     assert dishes and all(d["veg_type"] == "veg" and "gluten" not in d["allergens"]

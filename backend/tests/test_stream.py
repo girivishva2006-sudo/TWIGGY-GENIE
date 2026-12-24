@@ -126,7 +126,7 @@ def test_untrusted_text_and_provider_redaction(send, engine):
     with Session(engine) as db, db.begin():
         db.get(Dish, "D0001").name = "Bearer private-marker\n\nevent: completed"
         db.get(Restaurant, "R001").description = "private-description"
-    events = send("Menu", Call("get_menu", {"restaurant_id": "R001"}, "private-call"),
+    events = send("Show me available dishes", Call("get_menu", {"restaurant_id": "R001"}, "private-call"),
                   Reply(text="private-output", content={"thoughtSignature": "private-thought"}))
     assert "private-" not in json.dumps(events)
     blocked = send("Help", Call("place_order", {"confirmation_id": "private-value"}))

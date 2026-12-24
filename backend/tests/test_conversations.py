@@ -77,7 +77,7 @@ def test_history_isolation_pagination_and_cascade(chat, client, engine):
 
 
 def test_ambiguous_then_resolved_cart_and_live_state(chat, client):
-    cid = chat("Show the menu", MENU, DONE)["conversation_id"]
+    cid = chat("Show me available dishes", MENU, DONE)["conversation_id"]
     ambiguous = chat("Add the dosa.", Call("add_to_cart", ITEM), cid=cid)
     assert "Which dish" in ambiguous["response"] and not ambiguous["traces"]
     assert "D0001" in ambiguous["response"]
@@ -89,7 +89,7 @@ def test_ambiguous_then_resolved_cart_and_live_state(chat, client):
 
 
 def test_single_matching_dish_and_another_restaurant(chat):
-    cid = chat("Menu", MENU, DONE)["conversation_id"]
+    cid = chat("Show me available dishes", MENU, DONE)["conversation_id"]
     data = chat("Add the Mysore Masala Dosa", cid=cid)["results"][0]["data"]
     assert data["items"][0]["dish_id"] == "D0001"
     result = chat("Show me another restaurant.", cid=cid)
@@ -138,7 +138,7 @@ def test_budget_change_with_action_is_not_just_acknowledged(chat):
     chat("Add D0001", cid=cid)
     result = chat("Increase my budget to 700 rupees and make it two.", cid=cid)
     assert result["results"][0]["data"]["total"] == 686
-    menu = chat("Set my budget to 400 and show the menu", MENU, DONE, cid=cid)
+    menu = chat("Set my budget to 400 and show me available dishes", MENU, DONE, cid=cid)
     assert menu["results"][0]["tool"] == "get_menu"
     assert all(d["price"] <= 400 for d in menu["results"][0]["data"]["dishes"])
 
@@ -170,7 +170,7 @@ def test_budget_retention_change_and_preview(chat, client):
 
 def test_constraints_union_and_soft_preferences(chat, client):
     cid = chat("Jain only, avoid gluten and dairy. I prefer South Indian and less spicy food in Bangalore")["conversation_id"]
-    data = chat("Menu", Call("get_menu", {"restaurant_id": "R001", "diet": "nonveg", "allergens": []}),
+    data = chat("Show me available dishes", Call("get_menu", {"restaurant_id": "R001", "diet": "nonveg", "allergens": []}),
                 DONE, cid=cid)["results"][0]["data"]
     assert data["dishes"]
     assert all(d["jain_friendly"] and d["veg_type"] == "veg"
@@ -323,7 +323,7 @@ def test_no_matches_preserve_limits_and_clarification(chat):
     cid = chat("Budget 500, avoid sesame")["conversation_id"]
     assert not chat("Add D0001", cid=cid)["traces"]
     chat("Avoid gluten", cid=cid)
-    none = chat("Menu", Call("get_menu", {"restaurant_id": "R001", "max_price": 1}), DONE, cid=cid)
+    none = chat("Show me available dishes", Call("get_menu", {"restaurant_id": "R001", "max_price": 1}), DONE, cid=cid)
     assert not none["results"][0]["data"]["dishes"]
     assert chat("Add D0003", cid=cid)["error"] == "unsafe_dish"
     assert chat("Add two D0001", cid=cid)["error"] == "maximum_exceeded"
@@ -361,3 +361,67 @@ def test_explicit_dish_rejects_conflicts(chat, client):
         assert not chat(f"Add {target} to my cart.", cid=cid)["traces"]
     assert chat("Add 6 of D0003 to my cart.", cid=cid)["error"] == "maximum_exceeded"
     assert not client.get("/api/cart", headers=chat.auth).json()["items"]
+
+@pytest.mark.parametrize("phrase", [
+    "Menu",
+    "Show me the menu",
+    "Show the menu",
+    "Can I see the menu?",
+])
+def test_generic_menu_clarification(chat, phrase):
+    result = chat(phrase)
+    assert not result["error"]
+    assert "Which restaurant" in result["response"]
+    assert result["provider_requests"] == 0
+    assert not result["traces"]
+
+
+@pytest.mark.parametrize("by_id", [False, True])
+def test_named_local_menu(chat, engine, client, by_id):
+    from backend.app.models.commerce import Restaurant
+
+    with Session(engine) as db:
+        restaurant = db.get(Restaurant, "R001")
+        target = restaurant.id if by_id else restaurant.name
+
+    result = chat(f"Show me the menu of {target}")
+    assert not result["error"]
+    assert result["provider_requests"] == 0
+    assert result["results"][0]["tool"] == "get_menu"
+
+    dishes = result["results"][0]["data"]["dishes"]
+    assert dishes
+    assert all(d["veg_type"] == "veg" for d in dishes)
+    assert all("peanut" not in d["allergens"] for d in dishes)
+    assert not client.get("/api/cart", headers=chat.auth).json()["items"]
+
+
+def test_out_of_city_menu(chat, engine):
+    from backend.app.models.commerce import Restaurant
+    from backend.app.services.catalog import city_key
+
+    with Session(engine) as db:
+        restaurant = next(
+            r for r in db.scalars(select(Restaurant)).all()
+            if city_key(r.city) != "bengaluru"
+        )
+        name, city = restaurant.name, restaurant.city
+
+    result = chat(f"Show me the menu of {name}")
+    assert not result["error"]
+    assert city.lower() in result["response"].lower()
+    assert "delivery city" in result["response"]
+    assert result["provider_requests"] == 0
+    assert not result["traces"]
+
+
+@pytest.mark.parametrize("phrase", [
+    "Sure, show me restaurants",
+    "Okay, show me available dishes",
+    "Maybe suggest something vegetarian",
+])
+def test_casual_acknowledgment_is_not_checkout(chat, client, phrase):
+    result = chat(phrase, Reply(text="HELP"))
+    assert not result["error"]
+    assert result["approval"] is None
+    assert not client.get("/api/orders", headers=chat.auth).json()

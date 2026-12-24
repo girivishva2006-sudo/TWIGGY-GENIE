@@ -68,7 +68,7 @@ def command(message: str, private: bool, pending: bool):
     if text in {"cancel my order", "track my order", "track order", "cancel order"}:
         return Command(text.split()[0])
     if (re.search(r"\b(?:confirm\w*|approv\w*|checkout|cancel|place (?:my |the )?order|order immediately)\b", text)
-            or re.match(r"^(?:yes|maybe|sure|okay|ok|go ahead|do it|yep|nope)\b", text)
+            or (pending and re.match(r"^(?:yes|maybe|sure|okay|ok|go ahead|do it|yep|nope)\b", text))
             or (pending and text in {"why", "what", "proceed", "fine", "perhaps", "not sure", "hmm", "maybe later"})):
         return Command("clarify")
 

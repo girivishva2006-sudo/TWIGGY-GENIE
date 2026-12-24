@@ -4,7 +4,7 @@ import re
 
 from sqlalchemy import select
 
-from ..models.commerce import Dish
+from ..models.commerce import Dish, Restaurant
 from ..schemas.commerce import Filters
 from ..services import catalog
 from .memory import Pending, budget_action, visible
@@ -84,6 +84,50 @@ def resolve(db, user, policy, recent):
     pending = mem.pending
     mem.pending = None
     question = None
+    if re.fullmatch(
+        r"(?:show(?: me)? |display |view |get |see |can i see )?(?:the |a )?menu",
+        text,
+    ):
+        return message, (
+            "Which restaurant's menu would you like to explore? "
+            "I can also suggest restaurants in your city."
+        )
+    named_menu = re.fullmatch(
+        r"(?:show(?: me)? |display |view |get |see |can i see )?"
+        r"(?:the )?menu (?:of|for|at|from) (.+)",
+        text,
+    )
+    if named_menu:
+        target = named_menu[1].strip()
+        restaurants = db.scalars(
+            select(Restaurant).order_by(Restaurant.id)
+        ).all()
+        matches = [
+            r for r in restaurants
+            if r.name.casefold() == target
+            or r.id.casefold() == target
+        ]
+        city = mem.hard.city or catalog.city_key(user.city or "")
+        local = [
+            r for r in matches
+            if catalog.city_key(r.city) == city
+        ]
+        if len(local) == 1:
+            policy.plan = Call(
+                "get_menu",
+                {"restaurant_id": local[0].id, "city": local[0].city},
+            )
+            return message, None
+        if len(local) > 1:
+            options = ", ".join(r.id for r in local[:8])
+            return message, f"Which restaurant ID did you mean: {options}?"
+        if matches and city:
+            locations = ", ".join(sorted({r.city for r in matches}))
+            return message, (
+                f"{matches[0].name} is listed in {locations}, "
+                f"not your current delivery city ({city.title()}). "
+                "Would you like to explore restaurants in your city?"
+            )
     if pending and pending.action in ("add", "remove", "update", "swap") and re.fullmatch(r"d\d{4}", text):
         if pending.choices and text.upper() not in pending.choices:
             mem.pending = pending
