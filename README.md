@@ -63,24 +63,107 @@ Example conversation:
 Availability and prices depend on the supplied catalog.
 Use fictional test addresses and never enter payment details.
 
+### Evaluator demo login
+
+- Email: evaluator@example.com
+- Password: TwiggyDemo2026!
+
+This is an intentionally public, non-privileged demo account.
+Its cart, profile and conversation history may be modified by
+other evaluators. Do not enter personal information.
+
+Fresh registration is recommended for isolated testing.
+
 For programmatic evaluation, use POST /api/eval/token
-as documented below. No shared account credentials are published.
+as documented below. Each token creates an isolated account.
+
+### Production verification - December 25, 2026
+
+- Incognito application access and evaluator login.
+- Named restaurant menu retrieval.
+- Natural-language cart addition and matching INR 228 totals.
+- External MCP connection with all 14 tools discovered.
+- MCP cart clearing reflected in the browser after refresh.
+- Conversation history retained after refresh.
+
+No order was placed during this verification.
 
 ## Local setup
 
-Run these PowerShell commands from the repository root with Python 3.12:
+### Prerequisites
+
+- Python 3.12
+- Node.js 22.12+ and npm
+- PostgreSQL for running the application
+- Original Twiggy Genie v1 competition dataset
+- Gemini API key for live model-backed conversations only
+
+### 1. Obtain and extract the dataset
+
+Obtain the original dataset from the competition resources.
+Extract it under the repository's `data/` directory.
+
+Both flat and nested layouts are supported. For example:
+
+```text
+data/
+  twiggy_genie_v1/
+    restaurants.json
+    dishes.json
+    intents.json
+```
+
+Additional archive-generated parent directories are supported.
+Keep exactly one matching restaurant/dish JSON pair under data/.
+The evaluation harness also requires intents.json.
+
+The dataset is intentionally excluded from Git and Docker images.
+Obtain it from the authorized competition source.
+
+### 2. Install backend dependencies
+
+Run from the repository root in PowerShell:
 
 ```powershell
-# Only if the virtual environment does not already exist:
 py -3.12 -m venv venv
-
 .\venv\Scripts\python.exe -m pip install -r requirements.txt
+.\venv\Scripts\python.exe -m pip check
+```
+
+Skip virtual environment creation if it already exists.
+
+### 3. Validate the dataset and run backend tests
+
+```powershell
+.\venv\Scripts\python.exe -m scripts.seed --data data --validate-only
 .\venv\Scripts\python.exe -m pytest -q backend/tests
 .\venv\Scripts\python.exe -m alembic upgrade head --sql
 ```
 
-Tests migrate a fresh in-memory SQLite database. The SQL preview above is offline;
-neither command needs Neon credentials.
+Expected dataset: 120 restaurants and 3,000 dishes.
+Tests use isolated SQLite databases and mocked providers.
+The SQL preview is offline. These commands do not require production
+database credentials or consume Gemini quota.
+
+### 4. Install and verify the frontend
+
+```powershell
+npm.cmd --prefix frontend ci
+
+Push-Location frontend
+node --test tests/checkout.test.mjs tests/stream.test.mjs
+npm.cmd run build
+Pop-Location
+```
+
+### 5. Configure and launch the application
+
+Follow the configuration and migration instructions below.
+Apply migrations and seed your own approved PostgreSQL database
+before starting the application.
+
+With the frontend built, FastAPI serves the web application at
+http://127.0.0.1:8000.
 
 ## Configuration and migrations
 
@@ -642,10 +725,12 @@ try {
 
 | Test suite | Latest verified result |
 |---|---|
-| Backend | 238 passed, 1 skipped |
+| Backend | 249 passed, 1 skipped |
 | Frontend | 7 passed |
 | Production frontend build | Passed |
-| PostgreSQL concurrency integration | Passed |
+| PostgreSQL checkout concurrency integration | Passed (previous verification) |
+
+Conversation timestamp collision handling is covered by a deterministic SQLite regression test. Concurrent PostgreSQL conversation ordering has not yet been independently verified.
 | External production MCP | 14 tools discovered; selected calls passed |
 
 The isolated PostgreSQL concurrency test verified exactly one

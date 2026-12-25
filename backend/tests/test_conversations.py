@@ -425,3 +425,25 @@ def test_casual_acknowledgment_is_not_checkout(chat, client, phrase):
     assert not result["error"]
     assert result["approval"] is None
     assert not client.get("/api/orders", headers=chat.auth).json()
+
+
+def test_conversation_recency_with_identical_clock(chat, client, monkeypatch):
+    from datetime import UTC, datetime
+    from backend.app.agent import conversations
+
+    class FrozenClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 12, 25, 12, 0, 0, tzinfo=UTC)
+
+    monkeypatch.setattr(conversations, "datetime", FrozenClock)
+
+    first = chat("First conversation")["conversation_id"]
+    second = chat("Second conversation")["conversation_id"]
+
+    chat("Continue first conversation", cid=first)
+
+    rows = client.get(ROOT, headers=chat.auth).json()
+
+    assert [row["id"] for row in rows] == [first, second]
+    assert rows[0]["updated_at"] > rows[1]["updated_at"]

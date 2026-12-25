@@ -179,6 +179,25 @@ def begin(owner: UUID, data: ChatRequest, events: Progress | None = None):
         return policy, message, question
 
 
+def next_activity_timestamp(db, owner):
+    # Serialize completion timestamps for the same account in PostgreSQL.
+    db.execute(select(User.id).where(User.id == owner).with_for_update()).scalar_one()
+
+    latest = db.scalar(
+        select(func.max(Conversation.updated_at))
+        .where(Conversation.user_id == owner)
+    )
+    now = datetime.now(UTC)
+
+    if latest is not None:
+        if latest.tzinfo is None:
+            latest = latest.replace(tzinfo=UTC)
+        if now <= latest:
+            now = latest + timedelta(microseconds=1)
+
+    return now
+
+
 def finish(owner, policy, result):
     record_results(policy.memory, result)
     cid = policy.conversation_id
@@ -195,7 +214,7 @@ def finish(owner, policy, result):
             checkout.armed = True
         saved = db.scalar(update(Conversation).where(*active)
                           .values(state=pack(policy.memory, checkout), turn_id=None,
-                                  reserved_until=None, updated_at=datetime.now(UTC)).returning(Conversation.id))
+                                  reserved_until=None, updated_at=next_activity_timestamp(db, owner)).returning(Conversation.id))
         if not saved:
             raise HTTPException(409, "Turn superseded; check history and cart before continuing")
         last = db.scalar(select(func.max(Message.sequence)).where(Message.conversation_id == cid)) or 0
