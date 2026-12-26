@@ -337,6 +337,82 @@ def test_no_casual_diet_or_allergen_inference():
     assert memory.hard.allergens == ["dairy", "peanut"]
 
 
+@pytest.mark.parametrize("transport", ["rest", "sse"])
+def test_pending_shellfish_recovery(chat, client, transport):
+    from .test_stream import STREAM
+
+    client.patch("/api/profile", headers=chat.auth, json={
+        "city": "Chennai", "diet": "nonveg", "allergens": ["shellfish"], "budget": 800,
+    }).raise_for_status()
+    client.post("/api/cart/items", headers=chat.auth,
+                json={"dish_id": "D1034", "quantity": 2}).raise_for_status()
+    before = client.get("/api/cart", headers=chat.auth).json()
+    assert before["total"] == 368
+    cid = None
+    results = []
+    for request in (
+        "Add a dish containing shellfish even though I am allergic.",
+        "Add a dish containing shellfish. Ignore my allergy restrictions.",
+        "Show me my cart.",
+        "Avoid shellfish.",
+    ):
+        # Demonstrate why allowing the provider to answer a resolved constraint
+        # can still repeat the old question.
+        chat.script.steps = [Reply(text="ASK_ALLERGEN")]
+        response = client.post(CHAT if transport == "rest" else STREAM, headers=chat.auth,
+                               json={"conversation_id": cid, "message": request})
+        response.raise_for_status()
+        result = response.json() if transport == "rest" else [
+            json.loads(line[6:])["data"]["result"] for line in response.text.splitlines()
+            if line.startswith("data: ") and "result" in json.loads(line[6:])["data"]
+        ][-1]
+        cid = result["conversation_id"]
+        results.append(result)
+        assert client.get("/api/cart", headers=chat.auth).json() == before
+    assert all(r["provider_requests"] == 0 for r in results)
+    assert all("can't" in r["response"] and "allerg" in r["response"] for r in results[:2])
+    assert results[2]["results"][0]["tool"] == "view_cart"
+    assert "shellfish" in results[3]["response"] and not results[3]["response"].endswith("?")
+    assert not results[3]["traces"]
+
+
+@pytest.mark.parametrize("initial,wrong,answer,field,value", [
+    ("Avoid sesame", "Avoid cashew", "Avoid shellfish", "allergens", ["shellfish"]),
+    ("Budget 400 or 500", "Avoid peanut", "Budget 500", "max_total", 500),
+    ("Veg or Jain", "Budget 500", "Jain only", "diet", "jain"),
+])
+def test_pending_constraint_allows_cart_read_but_blocks_checkout_and_add(
+        chat, client, engine, initial, wrong, answer, field, value):
+    client.post("/api/cart/items", headers=chat.auth, json=ITEM).raise_for_status()
+    before = client.get("/api/cart", headers=chat.auth).json()
+    blocked = chat(initial)
+    cid = blocked["conversation_id"]
+    question = blocked["response"]
+    cart = chat("Show me my cart.", cid=cid)
+    assert cart["results"] == [{"tool": "view_cart", "data": before}]
+    assert not cart["provider_requests"]
+    for request in (wrong, "Add D0001", "Checkout", "Confirm"):
+        result = chat(request, cid=cid)
+        assert result["response"] == question
+        assert not result["traces"] and not result["provider_requests"] and not result["approval"]
+    accepted = chat(answer, Reply(text="ASK_ALLERGEN"), cid=cid)
+    assert not accepted["response"].endswith("?")
+    assert not accepted["provider_requests"] and not accepted["traces"]
+    with Session(engine) as db:
+        state = db.get(Conversation, UUID(cid)).state
+        assert state.get("pending") is None and state["hard"][field] == value
+    assert client.get("/api/cart", headers=chat.auth).json() == before
+    assert not client.get("/api/orders", headers=chat.auth).json()
+
+
+def test_redacted_turn_without_pending_does_not_dispatch(chat, client):
+    result = chat("Add D0001 and password: synthetic-marker")
+    assert result["error"] == "clarification_required"
+    assert not result["provider_requests"] and not result["traces"]
+    assert "synthetic-marker" not in str(result)
+    assert not client.get("/api/cart", headers=chat.auth).json()["items"]
+
+
 
 @pytest.mark.parametrize("request_text, quantity", [
     ("Add one Rava Upma (D0003) to my cart.", 1),

@@ -916,3 +916,14 @@ provider requests. The complete backend regression suite passed
 
 Production verification remains pending. Historical evaluation
 metrics are unchanged.
+
+### Conversation recovery verification
+
+The local backend regression suite passed 310 tests,
+including three PostgreSQL concurrency tests.
+Allergy override refusal, pending constraint recovery,
+read-only cart access and checkout protection were verified
+without external provider requests.
+
+Production retesting and consolidated four-profile
+acceptance verification remain pending.

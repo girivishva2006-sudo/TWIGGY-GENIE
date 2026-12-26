@@ -14,6 +14,11 @@ from .preferences import recommend_usual
 
 NUMBERS = "zero one two three four five six seven eight nine ten".split()
 
+CART_READ = re.compile(
+    r"(?:show(?: me)? |view |display |see |what(?:'s| is) in )(?:my |the )?cart"
+    r"|(?:what(?:'s| is) )?(?:my |the )?(?:cart )?total(?: now)?"
+)
+
 # Only route a complete, supported food request. remember() has already validated
 # the hard constraints; don't silently discard unrecognized qualifiers.
 _CITY = "|".join((*catalog.CENTERS, "bangalore"))
@@ -105,6 +110,9 @@ def resolve(db, user, policy, recent):
         return "", f"Your maximum budget for this conversation is now INR {maximum}."
     if action:
         text = action
+    if re.fullmatch(rf"(?:avoid|exclude|without|no) {LABEL}(?:(?:, | and ){LABEL})*", text):
+        mem.pending = None
+        return "", f"Active conversation exclusions: {', '.join(mem.hard.allergens)}. Account restrictions still apply."
     refs = db.scalars(select(Dish).where(Dish.id.in_(mem.dishes))).all() if mem.dishes else []
     message = prompt(policy, recent, refs)
     items = policy.current.items

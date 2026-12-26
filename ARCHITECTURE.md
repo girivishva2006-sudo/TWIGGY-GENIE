@@ -614,3 +614,11 @@ Account restrictions and conversation constraints remain enforced
 by trusted server-side policy. Unsupported requests retain the
 guarded provider fallback. Search coverage is bounded and disclosed,
 and terminal errors preserve verified partial results.
+
+### Pending constraint recovery
+
+Valid constraint answers receive local acknowledgments.
+Independent cart reads preserve unresolved constraints.
+Unsafe mutations and checkout remain blocked while
+relevant constraints are unresolved.
+Previously blocked actions are never automatically replayed.

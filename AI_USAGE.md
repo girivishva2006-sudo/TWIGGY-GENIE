@@ -124,3 +124,11 @@ regression testing. Both reported Chennai scenarios passed locally
 over REST and SSE without Gemini requests. The complete backend
 suite reported 304 passing tests, including three disposable
 PostgreSQL concurrency tests. Production confirmation remains pending.
+
+### December 26 - Conversation recovery
+
+ChatGPT assisted with diagnosis and source review.
+Codex assisted with implementation and regression testing.
+All 310 backend tests passed, including three PostgreSQL
+concurrency tests. No external provider calls were made.
+Production verification remains pending.

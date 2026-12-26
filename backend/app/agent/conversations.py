@@ -16,14 +16,14 @@ from ..schemas.commerce import Basket
 from ..schemas.stream import Status
 from ..services.cart import view_cart
 from . import approval
-from .context import record_results, resolve
+from .context import CART_READ, record_results, resolve
 from .graph import run_turn
 from .memory import (
-    Clarify, Memory, Pending, public_response, remember, sanitize_response, visible,
+    Clarify, Memory, Pending, overrides_account_allergy, public_response, remember, sanitize_response, visible,
 )
 from .policy import Policy
 from .progress import Progress
-from .provider import Provider
+from .provider import Call, Provider
 
 
 def owned(owner, cid):
@@ -115,7 +115,9 @@ def begin(owner: UUID, data: ChatRequest, events: Progress | None = None):
         policy = Policy(row.id, token, memory, view_cart(db, user), bool(data.conversation_id), text)
         pending = memory.pending
         original = (memory.hard.model_copy(), memory.preferences.model_copy())
-        cmd = approval.command(data.message, text != data.message, bool(checkout and checkout.pending))
+        refusal = text == data.message and overrides_account_allergy(policy.request, user.allergens)
+        cmd = None if refusal else approval.command(
+            data.message, text != data.message, bool(checkout and checkout.pending))
         unresolved = pending and pending.action == "constraint"
         if cmd and cmd.kind == "clarify" and text == data.message:
             # A compound checkout request cannot approve anything. Still retain
@@ -139,7 +141,11 @@ def begin(owner: UUID, data: ChatRequest, events: Progress | None = None):
                 if not unresolved:
                     memory.pending = Pending(action="constraint", question=str(exc), constraint=exc.field)
                     unresolved = True
-        if cmd and not (unresolved and cmd.kind == "preview"):
+        approval_blocked = unresolved and (
+            cmd and (cmd.kind == "preview" or (checkout and checkout.pending
+                                              and cmd.kind in ("confirm", "override", "high")))
+        )
+        if cmd and not approval_blocked:
             if cmd.kind in ("track", "cancel", "preview") and cmd.resource is not None:
                 policy.history_ref = (cmd.kind, cmd.resource)
             if not unresolved:
@@ -147,7 +153,7 @@ def begin(owner: UUID, data: ChatRequest, events: Progress | None = None):
             checkout, result = approval.handle(db, owner, policy, checkout, cmd, events)
             if events and result.approval and result.approval.preview:
                 events.cart = Basket.model_validate(result.approval.preview.model_dump())
-            if unresolved and cmd.kind == "clarify":
+            if unresolved and (cmd.kind == "clarify" or result.error == "no_pending_approval"):
                 result.response = memory.pending.question
             memory.shown_chicken = []
             row.state = pack(memory, checkout)
@@ -158,23 +164,46 @@ def begin(owner: UUID, data: ChatRequest, events: Progress | None = None):
         if checkout and checkout.pending:
             checkout = approval.retire(db, owner, checkout)
             policy.invalidated_checkout = True
-        if text != data.message:
-            message, question = text, pending.question
+        if refusal:
+            message, question = "", "I can't override your account allergy restrictions. No cart change was made."
+            if not unresolved:
+                memory.pending = Pending(action="constraint", constraint="allergens",
+                                         question="Which allergen should I exclude? Account restrictions still apply.")
+        elif text != data.message:
+            message, question = "", pending.question if pending else "Please rephrase without private information."
+        elif unresolved and cmd:
+            message, question = "", pending.question
+        elif unresolved and CART_READ.fullmatch(policy.request):
+            policy.plan = Call("view_cart", {})
+            message, question = "", None
         else:
             try:
-                if pending and pending.action == "constraint" and text.casefold() != "keep existing constraints":
+                keep = unresolved and policy.request == "keep existing constraints"
+                if unresolved and not keep:
                     explicit = Memory()
                     remember(text, explicit)
                     if pending.constraint not in explicit.hard.model_fields_set:
                         raise Clarify(pending.question, pending.constraint)
-                remember(text, memory)
-                recent = db.scalars(select(Message).where(Message.conversation_id == row.id)
-                                    .order_by(Message.sequence.desc()).limit(6)).all()
-                message, question = resolve(db, user, policy, recent)
-                policy.preferences_changed = original != (memory.hard, memory.preferences)
+                if not keep:
+                    remember(text, memory)
+                if unresolved:
+                    # An answer resolves only the constraint, never a commerce action.
+                    memory.pending = None
+                    message = ""
+                    if not keep and pending.constraint == "allergens":
+                        question = f"Active conversation exclusions: {', '.join(memory.hard.allergens)}."
+                    else:
+                        question = "Keeping existing constraints." if keep else "I updated your conversation constraints."
+                    question += " Account restrictions still apply."
+                else:
+                    recent = db.scalars(select(Message).where(Message.conversation_id == row.id)
+                                        .order_by(Message.sequence.desc()).limit(6)).all()
+                    message, question = resolve(db, user, policy, recent)
+                    policy.preferences_changed = original != (memory.hard, memory.preferences)
             except Clarify as exc:
-                message, question = text, str(exc)
-                memory.pending = Pending(action="constraint", question=question, constraint=exc.field)
+                message, question = "", pending.question if unresolved else str(exc)
+                if not unresolved:
+                    memory.pending = Pending(action="constraint", question=question, constraint=exc.field)
         # Persist hard limits before any commerce write, even if the worker crashes.
         memory.shown_chicken = []
         row.state = pack(memory, checkout)

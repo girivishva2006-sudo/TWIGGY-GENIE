@@ -19,6 +19,17 @@ LABELS = {"peanuts": "peanut", "milk": "dairy", "eggs": "egg", "tree nuts": "tre
 LABEL = r"(?:%s)\b" % "|".join(LABELS)
 
 
+def overrides_account_allergy(text, allergens):
+    """Recognize explicit allergy bypasses; other wording uses normal validation."""
+    if not allergens or not re.match(r"(?:add|order|find|show|suggest|give me)\b", text):
+        return False
+    if re.search(r"\b(?:ignore|override|bypass) (?:my |the )?(?:food )?allerg(?:y|ies)(?: restrictions)?\b", text):
+        return True
+    return bool(re.search(r"\b(?:even though|although) i(?: am|'m) allergic\b", text)
+                and any(LABELS[label] in allergens
+                        for label in re.findall(r"\b" + LABEL, text)))
+
+
 class Constraints(Input):
     max_total: Budget | None = None
     diet: Diet | None = None
