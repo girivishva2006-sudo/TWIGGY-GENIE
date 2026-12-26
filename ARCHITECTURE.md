@@ -595,3 +595,13 @@ database or Gemini readiness.
 Future improvements include distributed rate limiting,
 broader intent recognition, stronger evaluation coverage,
 structured observability and production load testing.
+
+## Discovery authorization and bounded recovery
+
+The trusted per-turn policy restricts recognized discovery requests to catalog tools at both provider declaration and execution boundaries. Mutations require explicit authorization or a trusted deterministic plan.
+
+Catalog filtering combines account restrictions, conversation constraints and supported dish predicates. Completed catalog results can be rendered when bounded discovery stops early, while retaining terminal error telemetry.
+
+Cheapest chicken dish selection uses bounded references from the preceding turn. Ambiguous or stale references are rejected, and the selected dish is revalidated through existing cart safeguards.
+
+Tradeoffs: conservative English request patterns, catalog-based chicken identification, limited recommendation scope and possible frontend error indicators alongside partial results. Existing MCP contracts, checkout approval and PostgreSQL locking remain unchanged.

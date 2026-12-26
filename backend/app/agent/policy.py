@@ -1,4 +1,5 @@
 """Trusted per-turn policy. No policy field is a model or MCP argument."""
+import re
 from dataclasses import dataclass
 from uuid import UUID
 
@@ -7,13 +8,15 @@ from sqlalchemy import select
 from ..models.commerce import Dish, Restaurant
 from ..models.conversation import Conversation
 from ..models.user import User
-from ..schemas.commerce import Basket
+from ..schemas.commerce import Basket, MenuItem
 from ..services import cart, catalog
 from ..services.catalog import CommerceError
-from .memory import DIETS, Memory
+from .memory import CURRENCY, DIETS, Memory, budget_action
 from .provider import Call
 
 CART_WRITES = {"add_to_cart", "update_cart_item", "remove_cart_item", "clear_cart"}
+CATALOG = {"search_restaurants", "get_menu"}
+READS = CATALOG | {"view_cart", "list_addresses"}
 
 
 def tighter(a, b):
@@ -34,22 +37,96 @@ class Policy:
     preferences_changed: bool = False
     invalidated_checkout: bool = False
     history_ref: tuple[str, UUID] | None = None
+    selection: MenuItem | None = None
+
+    @property
+    def request(self):
+        text = " ".join(self.message.casefold().split()).rstrip(".!?")
+        text = text.removeprefix("please ").removesuffix(" please")
+        return budget_action(text, self.memory.hard.max_total) or text
+
+    @property
+    def discovery(self):
+        if self.plan:
+            return self.plan.name in CATALOG
+        text = self.request
+        return bool(re.search(r"\b(?:find|search|suggest|recommend|restaurants?|menus?|dish(?:es)?|"
+                              r"food|meals?|chicken|spicy)\b", text)
+                    and not re.match(r"(?:add|save|remove|update|clear) ", text))
+
+    @property
+    def chicken(self):
+        return not self.plan and bool(re.search(r"\bchicken\b", self.request))
+
+    @property
+    def mild(self):
+        return not self.plan and bool(re.search(r"\b(?:(?:not |non[ -]?)(?:too )?spicy|mild|low spice)\b",
+                                                self.request))
+
+    @property
+    def spicy(self):
+        return not self.plan and not self.mild and bool(re.search(r"\bspicy\b", self.request) and not re.search(
+            r"\b(?:less|no|prefer|like|love) spicy\b", self.request))
+
+    @property
+    def additions(self):
+        return re.fullmatch(r"add (?:(?P<quantity>[1-9]|[1-4]\d|50) (?:of )?)?(?P<first>d\d{4})"
+                            r"(?: and (?P<second>d\d{4}))?(?: to (?:my |the )?cart)?"
+                            r"(?P<preview> and (?:then )?preview(?: (?:my |the )?order)?)?", self.request)
+
+    def offered_tools(self):
+        if self.discovery:
+            return CATALOG
+        if match := self.additions:
+            return READS | {"add_to_cart"} | ({"preview_order"} if match["preview"] else set())
+        if self.request.startswith(("add address ", "save address ")):
+            return READS | {"add_address"}
+        return READS
 
     def allows_write(self, call, results):
         """A menu result or previous turn is never authorization for a new write."""
         if self.plan:
             return self.plan == call
-        if not self.resumed and not results:
-            return True  # original single-turn orchestration
-        request = self.message.casefold().removeprefix("please ")
-        if call.name == "preview_order":
-            return request.startswith("preview") or (
-                not self.resumed and all(r["tool"] in CART_WRITES for r in results))
         if call.name == "add_address":
-            return (request.startswith(("add address", "save address"))
-                    and call.args["address"].casefold() in request)
-        return (not self.resumed and call.name == "add_to_cart" and request.startswith("add ")
-                and call.args["dish_id"].casefold() in request)
+            address = call.args["address"].casefold()
+            city = call.args["city"].casefold()
+            return (set(call.args) == {"address", "city"} and
+                    self.request in {f"{verb} address {address}, {city}" for verb in ("add", "save")})
+        match = self.additions
+        if not match:
+            return False
+        ids = [s for s in match.group("first", "second") if s]
+        if match["second"] and (match["quantity"] or match["second"] == match["first"]):
+            return False
+        if call.name == "preview_order":
+            return bool(match["preview"] and not call.args.get("address_id")
+                        and sum(r["tool"] == "add_to_cart" for r in results) == len(ids))
+        return (call.name == "add_to_cart" and call.args["quantity"] == int(match["quantity"] or 1)
+                and call.args["dish_id"].casefold() in ids)
+
+    def catalog_options(self, user, args):
+        filters = self.filters(args)
+        if not self.discovery:
+            return filters, None
+        city = self.memory.hard.city or user.city
+        if city and filters.city and catalog.city_key(city) != catalog.city_key(filters.city):
+            raise CommerceError("city_mismatch", "Check your selected city")
+        chicken, spicy, mild = self.chicken, self.spicy, self.mild
+        remaining = tighter(user.budget, self.memory.hard.max_total)
+        if remaining is not None:
+            remaining -= self.current.total
+        if self.memory.hard.max_total and re.search(
+                rf"\b(?:under|below)\s*{CURRENCY}?\s*{self.memory.hard.max_total}\b(?!\s*min)", self.request):
+            remaining = tighter(remaining, self.memory.hard.max_total - self.current.total - 1)
+
+        def matches(dish):
+            return ((not chicken or (dish.veg_type == "nonveg" and re.search(r"\bchicken\b", dish.name, re.I)))
+                    and (not chicken or not re.search(r"\b(?:mock|imitation|plant.based) chicken\b", dish.name, re.I))
+                    and (not spicy or dish.spice_level >= 4)
+                    and (not mild or dish.spice_level <= 1))
+
+        return filters.model_copy(update={"city": city or filters.city, "is_open": True,
+                                          "max_price": tighter(remaining, filters.max_price)}), matches
 
     def filters(self, args):
         hard = self.memory.hard
@@ -84,6 +161,13 @@ class Policy:
             raise CommerceError("cart_changed", "Review the current cart")
         for dish in dishes:
             catalog.require_safe(dish, user)
+            if self.selection and dish.id == self.selection.id:
+                if (dish.name != self.selection.name or dish.price != self.selection.price
+                        or dish.restaurant_id != self.selection.restaurant_id
+                        or dish.spice_level != self.selection.spice_level or dish.veg_type != "nonveg"
+                        or (user.budget and cart.basket(proposed).total > user.budget)
+                        or catalog.city_key(restaurant.city) != (hard.city or catalog.city_key(user.city or ""))):
+                    raise CommerceError("constraint_conflict", "Review the menu and cart")
             if not catalog.allowed(dish, hard.diet or "nonveg", hard.allergens):
                 raise CommerceError("unsafe_dish", "Check your conversation restrictions")
         if hard.max_total and cart.basket(proposed).total > hard.max_total:
@@ -99,7 +183,8 @@ class Policy:
     def invoke(self, db, user, name, args, tool):
         hard, prefs = self.memory.hard, self.memory.preferences
         if name in ("search_restaurants", "get_menu"):
-            result = tool.run(db, user, self.filters(args), max_spice=hard.max_spice)
+            filters, predicate = self.catalog_options(user, args)
+            result = tool.run(db, user, filters, max_spice=hard.max_spice, dish_filter=predicate)
             if name == "search_restaurants":
                 rows = result.restaurants
                 if self.another:

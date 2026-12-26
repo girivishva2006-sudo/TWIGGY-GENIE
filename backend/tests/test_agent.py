@@ -95,7 +95,8 @@ def test_grounded_chain_and_usage(agent):
 
 
 def test_cart_isolation_and_preview_redaction(agent, client):
-    first = agent(Call("add_to_cart", ITEM), Call("preview_order", {"max_total": 350}), Reply(text="DONE"))
+    first = agent(Call("add_to_cart", ITEM), Call("preview_order", {"max_total": 350}), Reply(text="DONE"),
+                  message="Add D0001 and preview")
     assert first.status_code == 200 and first.json()["results"][1]["data"]["total"] == 343
     assert "confirmation_id" not in first.text
     history = agent.script.histories[-1]
@@ -132,7 +133,7 @@ def test_allergen_aliases(agent, client):
     (Call("private-marker", {}), "unknown_tool"),
 ])
 def test_fail_closed(agent, client, call, code):
-    response = agent(Reply(calls=(call, Call("add_to_cart", ITEM))))
+    response = agent(Reply(calls=(call, Call("add_to_cart", ITEM))), message="Add D0002 and D0001")
     assert response.json()["error"] == code
     assert len(response.json()["traces"]) == 1
     assert "private-marker" not in response.text
@@ -163,7 +164,7 @@ def test_agent_policy_on_injected_catalog_text(agent, engine, client, name, monk
 
 
 def test_rejected_batch_does_not_partially_mutate(agent, client):
-    result = agent(Reply(calls=(Call("add_to_cart", ITEM), Call("place_order", {}))))
+    result = agent(Reply(calls=(Call("add_to_cart", ITEM), Call("place_order", {}))), message="Add D0001")
     assert result.json()["error"] == "approval_unavailable"
     assert not client.get("/api/cart", headers=agent.auth).json()["items"]
 
@@ -180,7 +181,7 @@ def test_quota_and_limits(agent, monkeypatch):
 
 def test_provider_retries_never_repeat_cart_writes(agent, client):
     response = agent(Call("add_to_cart", ITEM, "one"), ProviderError(429),
-                     Call("add_to_cart", ITEM, "two"))
+                     Call("add_to_cart", ITEM, "two"), message="Add D0001")
     assert response.json()["provider_requests"] == 3
     assert response.json()["error"] == "duplicate_mutation"
     assert client.get("/api/cart", headers=agent.auth).json()["total"] == 343

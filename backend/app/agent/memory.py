@@ -6,7 +6,7 @@ from uuid import UUID
 from pydantic import Field
 
 from ..schemas.accounts import Allergens, Budget, Diet, Input
-from ..schemas.commerce import DishID, Quantity, RestaurantID, Spice
+from ..schemas.commerce import DishID, MenuItem, Quantity, RestaurantID, Spice
 from ..services.catalog import CENTERS, city_key
 
 DIETS = ("jain", "veg", "eggetarian", "nonveg")  # narrowest first
@@ -48,6 +48,7 @@ class Memory(Input):
     preferences: Preferences = Field(default_factory=Preferences)
     restaurants: list[RestaurantID] = Field(default_factory=list)
     dishes: list[DishID] = Field(default_factory=list)
+    shown_chicken: list[MenuItem] = Field(default_factory=list, max_length=25)
     pending: Pending | None = None
     recent_actions: list[str] = Field(default_factory=list)
 

@@ -107,3 +107,11 @@ without AI or independently audited.
 The developer is responsible for reviewing the implementation,
 understanding its behavior and explaining its design decisions
 during evaluation.
+
+### December 26, 2026 - Discovery reliability and authorization
+
+Developer production testing exposed incomplete Chennai discovery responses and an unresolved cheapest-dish follow-up. ChatGPT assisted with diagnosis, implementation planning and source review. Codex reproduced failure patterns with mocked providers and implemented targeted authorization, catalog filtering and partial-result recovery changes.
+
+Nine of fourteen initial discovery regression cases failed before the fix, including an unsolicited cart mutation. The final targeted suite passed 157 tests. The complete backend suite passed 293 tests in 43.22 seconds, including all three PostgreSQL concurrency tests, with no failures or skips.
+
+No Gemini requests, external API calls or production database connections were made during implementation verification. Historical evaluation evidence was preserved. Exact production failure codes and live behaviour of this revision remain unverified.

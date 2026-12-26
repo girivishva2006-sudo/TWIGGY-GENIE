@@ -191,7 +191,7 @@ def test_untrusted_tools_cannot_authorize(cart_id, chat, client, engine, name):
 
 
 def test_model_preview_is_not_approval(chat, client):
-    result = chat("Show my cart", Call("add_to_cart", ITEM), Call("preview_order", {}), DONE)
+    result = chat("Add D0001 and preview", Call("add_to_cart", ITEM), Call("preview_order", {}), DONE)
     assert result["approval"] is None and len(result["results"]) == 2
     assert chat("Yes", cid=result["conversation_id"])["error"] == "no_pending_approval"
     assert not purchased(client, chat)

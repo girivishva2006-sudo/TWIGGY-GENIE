@@ -18,8 +18,8 @@ from ..schemas.commerce import Basket
 from ..schemas.stream import CartUpdated, Status, ToolCompleted, ToolStarted
 from .progress import Progress
 from .provider import Exchange, Provider, ProviderError, Reply
-from .policy import CART_WRITES, Policy
-from .render import ERRORS, PROMPTS, describe
+from .policy import CART_WRITES, READS, Policy
+from .render import ERRORS, PROMPTS, describe, discovery_answer
 from .tools import DECLARATIONS, dispatch, for_provider, prepare
 
 
@@ -94,7 +94,9 @@ async def model(state: State, runtime: Runtime[Turn]):
         delay = 1.0
         try:
             async with asyncio.timeout(min(settings.agent_request_timeout, turn.remaining())):
-                reply = await turn.provider.generate(state["message"], state["history"], DECLARATIONS)
+                allowed = turn.policy.offered_tools()
+                declarations = [t for t in DECLARATIONS if t["name"] in allowed]
+                reply = await turn.provider.generate(state["message"], state["history"], declarations)
         except (TimeoutError, httpx.TimeoutException):
             error = "provider_timeout"
         except httpx.TransportError:
@@ -136,7 +138,9 @@ async def tools(state: State, runtime: Runtime[Turn]):
             turn.traces.append(prepared)
             return {"error": prepared.code}
         policy = turn.policy
-        if prepared.write_key and not policy.allows_write(call, turn.results):
+        if not policy.plan and call.name not in policy.offered_tools():
+            return {"error": "clarification_required"}
+        if call.name not in READS and not policy.allows_write(call, turn.results):
             return {"error": "clarification_required"}
         pending.append(replace(prepared, policy=policy))
 
@@ -179,13 +183,18 @@ async def run_turn(subject: UUID, message: str, provider: Provider, policy: Poli
         state = await graph.ainvoke({"message": message, "history": []}, context=turn,
                                     config={"recursion_limit": 2 * settings.agent_max_iterations + 3})
     error = state.get("error")
-    if error:
+    if (policy.discovery and turn.results and
+            error in (None, "iteration_limit", "tool_limit", "clarification_required", "approval_unavailable")):
+        answer = discovery_answer(policy, turn.results, error)
+    elif error:
         answer = ERRORS.get(error, "I stopped this request. Check the results before trying again.")
     else:
         intent = state["reply"].text
         if turn.results:
             latest = turn.results[-1]
             answer = describe(latest["tool"], latest["data"])
+            if policy.selection:
+                answer = "Added the lowest-priced chicken dish among the options shown.\n" + answer
             if intent.startswith("ASK_") and intent in PROMPTS:
                 answer += "\n" + PROMPTS[intent]
         elif policy.preferences_changed and intent in ("DONE", "ASK_DETAILS"):

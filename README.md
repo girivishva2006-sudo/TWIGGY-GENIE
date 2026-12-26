@@ -791,7 +791,7 @@ have not been independently verified.
 
 | Test suite | Latest verified result |
 |---|---|
-| Backend (December 26, 2026) | 274 passed, 0 failed, 0 skipped in 53.77 seconds |
+| Backend (December 26, 2026) | 293 passed, 0 failed, 0 skipped in 43.22 seconds |
 | PostgreSQL concurrency (included in December 26 backend run) | All 3 integration tests passed |
 | Frontend (December 25, 2026) | 17 passed |
 | Production frontend build (December 25, 2026) | Successful (2.33 seconds) |
@@ -890,3 +890,14 @@ Evaluation uses isolated SQLite databases, not production.
 
 Published evaluation evidence excludes raw conversations,
 tool traces and detailed runtime errors.
+
+## Discovery reliability and authorization
+
+- Recognized discovery requests expose only restaurant search and menu tools.
+- Server-side checks independently enforce explicit mutation authorization.
+- Completed, verified discovery results may be returned when a search stops early, with an incomplete-search warning and the original error code.
+- Cheapest chicken dish selection is limited to previously displayed, verified options and requires explicit authorization.
+- Chicken matching uses catalog names and nonveg classification. Spicy matching uses spice levels 4-5.
+- Ambiguous requests may require clarification. Partial results may appear alongside a frontend error indicator.
+
+December 26 regression: 293 backend tests passed, including 19 new discovery tests and all three PostgreSQL concurrency tests. Live Gemini verification of this revision remains pending.

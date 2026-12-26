@@ -22,7 +22,7 @@ def prompt(policy: Policy, messages, dishes):
         return {"role": m.role, "text": visible(text)[:240]}
 
     context = {
-        "memory": policy.memory.model_dump(exclude_none=True),
+        "memory": policy.memory.model_dump(exclude_none=True, exclude={"shown_chicken"}),
         "recent": [excerpt(m) for m in reversed(messages)],
         "menu_refs": [[d.id, visible(d.name)[:64]] for d in dishes],
         "live_cart": [[i.dish_id, i.quantity, i.price] for i in policy.current.items],
@@ -96,6 +96,9 @@ def resolve(db, user, policy, recent):
     if usual:
         return message, recommend_usual(db, user, policy, usual[1])
 
+    if policy.discovery and re.search(r"\b(?:not|except|anything but|other than|don't want) (?:spicy )?chicken\b", text):
+        return message, "I can't verify a chicken exclusion from dish names. Which other dish should I look for?"
+
     if re.fullmatch(
         r"(?:show(?: me)? |display |view |get |see |can i see )?(?:the |a )?menu",
         text,
@@ -160,7 +163,8 @@ def resolve(db, user, policy, recent):
         else:
             question = "Which cart dish ID should I replace?"
             mem.pending = Pending(action="swap", choices=ids, question=question)
-    elif match := re.fullmatch(r"(?:make|set|change|update) (it|that|that one|d\d{4})(?: to)? (\w+)", text):
+    elif match := re.fullmatch(r"(?:make|set|change|update) (?:the )?(?:quantity of )?"
+                               r"(it|that|that one|d\d{4})(?: to)? (\w+)", text):
         number = match[2]
         quantity = NUMBERS.index(number) if number in NUMBERS else (
             int(number) if re.fullmatch(r"[0-9]{1,2}", number) else 0)
@@ -171,6 +175,23 @@ def resolve(db, user, policy, recent):
         question = _choose(policy, "remove", [match[1].upper()] if match[1].startswith("d") else ids)
     elif text in ("clear cart", "clear my cart", "clear the cart", "empty my cart"):
         policy.plan = Call("clear_cart", {})
+    elif re.fullmatch(r"add (?:the )?cheapest (?:suitable )?chicken dish(?: to (?:my |the )?cart)?", text):
+        shown = mem.shown_chicken
+        current = {d.id: d for d in refs}
+        if not shown or any(d.id not in current or current[d.id].price != d.price
+                            or current[d.id].name != d.name for d in shown):
+            return message, "Please search again or specify a current chicken dish ID."
+        lowest = min(d.price for d in shown)
+        choices = [d for d in shown if d.price == lowest]
+        if len(choices) != 1:
+            return message, "Several shown dishes share the lowest price. Which dish ID should I add?"
+        policy.selection = choices[0]
+        question = _choose(policy, "add", [policy.selection.id], 1)
+    elif text.startswith("add ") and "cheapest" in text:
+        return message, "Please specify one dish ID from the menu."
+    elif (compound := policy.additions) and (compound["second"] or compound["preview"]):
+        # Multi-step requests still use the graph's per-call and batch checks.
+        return message, None
     elif (text.startswith("add ") and "address" not in text
           and (policy.resumed or not re.search(r"\bd\d{4}\b", text)
                or re.search(r"\(d\d{4}\)", text)
@@ -218,5 +239,7 @@ def record_results(memory, result):
             ids = [r["id"] for r in data["restaurants"][:12]]
             memory.restaurants = (ids + memory.restaurants)[:12] if len(ids) == 1 else ids
             memory.dishes = []
+    if memory.shown_chicken:
+        memory.dishes = [d.id for d in memory.shown_chicken]
     if not memory.pending and not result.results and result.response.endswith("?"):
         memory.pending = Pending(action="details", question=visible(result.response.splitlines()[-1])[:240])

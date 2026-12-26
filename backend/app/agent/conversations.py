@@ -149,6 +149,7 @@ def begin(owner: UUID, data: ChatRequest, events: Progress | None = None):
                 events.cart = Basket.model_validate(result.approval.preview.model_dump())
             if unresolved and cmd.kind == "clarify":
                 result.response = memory.pending.question
+            memory.shown_chicken = []
             row.state = pack(memory, checkout)
             return policy, text, result
 
@@ -175,6 +176,7 @@ def begin(owner: UUID, data: ChatRequest, events: Progress | None = None):
                 message, question = text, str(exc)
                 memory.pending = Pending(action="constraint", question=question, constraint=exc.field)
         # Persist hard limits before any commerce write, even if the worker crashes.
+        memory.shown_chicken = []
         row.state = pack(memory, checkout)
         return policy, message, question
 
