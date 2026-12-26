@@ -123,7 +123,7 @@ Codex assisted with deterministic discovery implementation and
 regression testing. Both reported Chennai scenarios passed locally
 over REST and SSE without Gemini requests. The complete backend
 suite reported 304 passing tests, including three disposable
-PostgreSQL concurrency tests. Production confirmation remains pending.
+PostgreSQL concurrency tests. Both reported Chennai discovery scenarios subsequently passed in production.
 
 ### December 26 - Conversation recovery
 
@@ -131,4 +131,6 @@ ChatGPT assisted with diagnosis and source review.
 Codex assisted with implementation and regression testing.
 All 310 backend tests passed, including three PostgreSQL
 concurrency tests. No external provider calls were made.
-Production verification remains pending.
+The developer subsequently executed 146 targeted regression tests and four consolidated offline profile tests successfully. Manual production verification passed the tested scenarios across all four profiles.
+
+Evaluator login and external MCP connectivity were verified. ChatGPT assisted with test planning, result interpretation and documentation updates. Historical Gemini evaluation evidence remains unchanged.

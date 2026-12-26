@@ -914,8 +914,7 @@ previously failing Chennai requests over REST and SSE with zero
 provider requests. The complete backend regression suite passed
 304 tests, including all three PostgreSQL concurrency tests.
 
-Production verification remains pending. Historical evaluation
-metrics are unchanged.
+Both reported Chennai discovery scenarios subsequently passed in production. Historical evaluation metrics are unchanged.
 
 ### Conversation recovery verification
 
@@ -925,5 +924,20 @@ Allergy override refusal, pending constraint recovery,
 read-only cart access and checkout protection were verified
 without external provider requests.
 
-Production retesting and consolidated four-profile
-acceptance verification remain pending.
+Final verification of application commit 48bfbd7:
+
+- Backend regression: 310/310 passed, including three PostgreSQL concurrency tests.
+- Targeted regression: 146/146 passed.
+- Frontend regression: 17/17 passed on the unchanged frontend.
+- Consolidated offline acceptance: 4/4 profiles passed.
+- Production acceptance: Chennai, Hyderabad, Mumbai and Bengaluru passed the tested scenarios.
+- Evaluator login, profile, empty cart, empty orders and session persistence verified.
+- External MCP SDK initialization and all 14 tool declarations verified.
+- All eight mandatory MCP tools available.
+- Evaluator token endpoint, restaurant search and cart retrieval verified.
+- Missing and invalid MCP tokens correctly rejected with HTTP 401.
+- Production health endpoint returned HTTP 200.
+
+Known limitation: a confirmation bypass attempt triggered an unnecessary allergen clarification. No unauthorized order was created, and the cart remained unchanged. Explicit constraint recovery succeeded.
+
+The final production checks do not replace a fresh full live Gemini evaluation.
