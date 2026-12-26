@@ -8,6 +8,9 @@ flowchart TD
     E[External MCP Client] --> MCP[MCP Streamable HTTP]
     UI --> API[FastAPI REST API]
     UI --> CHAT[Genie Chat and SSE]
+    UI <--> VOICE[Browser Speech APIs]
+    UI --> TRACK[Order Tracking SSE]
+    TRACK --> AUTH
     API --> AUTH[JWT Authentication]
     MCP --> AUTH
     CHAT --> AUTH
@@ -18,6 +21,8 @@ flowchart TD
     GRAPH --> TOOLS[MCP Tool Registry]
     TOOLS --> SERVICE
     POLICY --> SERVICE
+    POLICY --> PREF[Past Order Preference Retrieval]
+    PREF --> ORM
     SERVICE --> ORM[SQLAlchemy]
     ORM --> DB[(Neon PostgreSQL)]
 ```
@@ -90,9 +95,11 @@ offline validation, transactional ID-based seeding and the HTTP contract.
   Store descriptions verbatim as untrusted data. Use is_open, not parsed hours.
 - **Cart:** A user's ID is the cart key. Lines are unique by cart and dish.
   The service enforces a single restaurant and computes integer INR totals.
-- **Checkout:** Lock the owner row first, including on profile/address mutations.
-  This serializes competing requests even before a cart exists. Lock the active
-  confirmation and take shared locks on restaurant and dish rows for checkout.
+- **Checkout:** Commerce writes, including profile and address mutations,
+  serialize on the owner row with `FOR NO KEY UPDATE`, even before a cart
+  exists. This is compatible with foreign-key `KEY SHARE` locks from new
+  conversation inserts. After locking the owner, lock the active confirmation
+  and take shared locks on restaurant and dish rows for checkout.
   Recheck ownership, city, availability, safety, prices and the hard task cap.
   A random UUIDv4 references a five-minute server-side SHA-256 fingerprint of
   the user, profile constraints, cart, destination, restaurant, ETA and totals.
@@ -103,7 +110,7 @@ offline validation, transactional ID-based seeding and the HTTP contract.
   Placement invalidates consent, writes the order, line snapshots and initial
   event, and clears the cart in one commit. Unique confirmation_id is a second
   duplicate-order safeguard. No update endpoint edits historical order items.
-- **Lifecycle:** On list, track or cancel, serialize by owner and append missing
+- **Lifecycle:** On list, track, cancel or live tracking polls, serialize by owner and append missing
   events at their scheduled UTC instants: PLACED at creation, ACCEPTED at +1
   minute, PREPARING at +3, OUT_FOR_DELIVERY at ETA minus five minutes (minimum
   +4), DELIVERED at ETA. The dataset's minimum prep is ten minutes. Only the
@@ -120,8 +127,17 @@ Hyderabad (17.3850, 78.4867), Chennai (13.0827, 80.2707), Pune (18.5204, 73.8567
 No traffic or road routing. Times are simulated, not guarantees.
 
 SQLite tests exercise migrations and sequential replay, not PostgreSQL locks.
-Before production, race two independent PostgreSQL sessions with one approval
-on an isolated branch and verify one order, one rejection and one cart clear.
+On December 26, 2026, isolated PostgreSQL 16.16 tests under `READ COMMITTED`
+reproduced a foreign-key lock-upgrade deadlock in concurrent new-conversation
+checkout previews. Changing the shared commerce owner lock from `FOR UPDATE`
+to `FOR NO KEY UPDATE` resolved the reproduced deadlock. The conversation
+timestamp allocator still takes `FOR UPDATE` on the owner in a separate
+completion transaction before reading the latest timestamp.
+
+All three integration tests passed in six targeted rounds and once in the
+full backend suite (21/21 post-fix executions, zero new deadlocks). Competing
+approvals created one order and cleared the cart, same-owner completions
+produced strictly increasing timestamps, and both checkout previews succeeded.
 
 ## Implemented: MCP transport (Phase 4.1)
 
@@ -354,7 +370,8 @@ can leave a missing message pair and a five-minute lease, but never prompts
 an automatic repeat. Unarmed prompts fail closed. Read orders directly or
 reconcile the completed receipt by owner and order ID after lease expiry.
 SQLite fault-injection tests exercise rollback and overlapping reservations;
-PostgreSQL scheduling and connection-loss behavior still need integration tests.
+The PostgreSQL tests cover competing approvals and previews, not connection
+loss between commits.
 
 This is an authenticated English command protocol, not proof of physical human
 presence. A compromised bearer token or client can still issue commands. There
@@ -399,6 +416,130 @@ implied. If history persistence fails after placement, the owner-scoped order
 receipt is already durable: inspect orders and reconcile as in Phase 5.4.
 SQLite and direct ASGI tests do not prove PostgreSQL or proxy behaviour.
 
+## G2 - Past-order preference memory
+
+The deterministic conversation resolver recognizes supported requests
+such as "Order my usual" and "Recommend my usual".
+
+    Authenticated owner
+        -> Delivered order history
+        -> Dish frequency and latest purchase
+        -> Current catalog and policy filters
+        -> Ranked recommendation
+        -> Explicit user decision
+
+The preference service queries existing orders, order items and
+status history. It includes only delivered orders belonging to
+the authenticated user. Frequency ranks first, followed by
+purchase recency and a stable dish identifier.
+
+Candidates are checked against current catalog availability,
+city, dietary restrictions, allergens, hard conversation
+constraints, remaining budget and restaurant compatibility
+with the current cart.
+
+Historical prices do not determine current prices.
+Recommendations do not mutate the cart or authorize checkout.
+No additional model request, embedding store, training pipeline
+or database migration is required for this retrieval path.
+
+Limitations: supported English request patterns are bounded.
+Users without eligible order history receive no personalized
+dish recommendation.
+
+## G3 - Live order tracking
+
+    Browser authenticated fetch
+        -> GET /api/orders/stream
+        -> Owner-scoped database snapshot
+        -> Simulated lifecycle advancement
+        -> SSE status events
+        -> Browser notification tracker
+        -> Chat workspace
+
+The tracking stream is separate from the POST chat stream.
+Authentication uses the existing bearer JWT. Each polling
+operation opens a fresh database session and revalidates
+the authenticated owner.
+
+The snapshot service advances active orders under the owner
+lock, persists due lifecycle events and returns order IDs
+with their latest statuses. Terminal orders do not need
+further lifecycle advancement.
+
+The stream emits:
+
+- order_snapshot: initial owner-scoped status snapshot.
+- order_status: changed order ID and status.
+- Heartbeat comments: maintain idle connections.
+- session_expired: authentication is no longer valid.
+- tracking_error: sanitized tracking failure.
+
+Polling occurs every 10 seconds. Streams rotate after
+approximately 60 seconds. A stalled send is bounded by
+a 15-second timeout.
+
+Process-local connection limits allow at most 20 concurrent
+tracking streams globally and two per owner. Disconnect
+watchers and cleanup release reserved connection slots.
+
+The frontend reconnects after interruptions, compares snapshots
+and suppresses duplicate notifications. The initial snapshot
+does not replay historical notifications. Session expiry
+terminates the authenticated connection.
+
+Notifications are account-wide and session-local, not persisted
+conversation messages. They do not authorize commerce actions.
+The existing order panel remains available independently.
+
+Trade-offs: periodic database polling is simpler than a message
+broker but adds database work and can miss intermediate
+transitions between snapshots. There is no durable event replay.
+Connection limits are not distributed across workers.
+
+## Bonus - Browser voice input and output
+
+    Microphone
+        -> Browser speech recognition
+        -> Editable composer draft
+        -> Explicit Send action
+        -> Existing chat and checkout guards
+
+    Assistant response
+        -> User selects playback
+        -> Browser speech synthesis
+        -> Audio output
+
+The frontend useVoice hook manages speech recognition and
+speech synthesis through browser-provided APIs, with en-IN
+as the requested language.
+
+Recognition is single-turn and uses final transcripts.
+The recognized text is appended to the composer draft.
+The user must review and explicitly submit the message.
+
+Voice input does not invoke commerce tools directly, submit
+approvals automatically or alter the checkout state machine.
+
+Playback reads the displayed assistant response. Recognition
+and playback are stopped when appropriate during conversation
+changes, active requests and component cleanup.
+
+Unsupported speech features are detected in the browser.
+Ordinary text interaction remains available. Microphone
+permission, recognition accuracy and voice availability
+depend on the browser and operating system.
+
+No dedicated speech backend or additional Gemini request is
+introduced by the voice controls. Browser speech recognition
+may use an external vendor service, so it is not guaranteed
+to operate offline or keep audio entirely on the device.
+
+Local browser testing verified dictation, response playback
+with a mock provider and an unsent spoken confirmation draft.
+Cross-browser support and live Gemini voice integration
+have not been independently verified.
+
 ## Design decisions and trade-offs
 
 | Decision | Rationale | Trade-off |
@@ -410,7 +551,10 @@ SQLite and direct ASGI tests do not prove PostgreSQL or proxy behaviour.
 | Deterministic checkout | Model cannot independently authorize purchases | Limited natural-language command coverage |
 | PostgreSQL | Durable transactions and row-level locking | External database dependency |
 | Stateless MCP | No sticky sessions or session storage | No persistent transport session |
-| SSE over POST | Live execution progress | No automatic stream resumption |
+| SSE over POST | Live execution progress | No automatic chat stream resumption |
+| Deterministic preference retrieval | Explainable recommendations from delivered orders | Limited request patterns and cold-start coverage |
+| Authenticated tracking SSE | Live chat notifications without manual refresh | Periodic database polling and no durable event replay |
+| Browser speech APIs | Voice interaction without a dedicated speech backend | Browser support, recognition accuracy and vendor privacy limitations |
 | Single Docker service | Simple deployment and same-origin frontend | Frontend and backend scale together |
 | Single Uvicorn worker | Consistent process-local rate limiting | Limited horizontal scalability |
 
@@ -438,9 +582,14 @@ database or Gemini readiness.
 - Natural-language parsing has limited English grammar coverage.
 - Delivery estimates do not use live traffic or road routing.
 - Orders and delivery events are simulated.
-- Streaming has no automatic reconnect or event replay.
+- Chat streaming has no automatic reconnect or event replay.
+- Order tracking reconnects but has no durable event replay.
+- Preference retrieval requires eligible delivered order history.
+- Voice support depends on browser capabilities and permissions.
+- Tracking connection limits are process-local.
+- Concurrent conversation ordering was verified on isolated PostgreSQL, not across distributed deployments.
 - External MCP clients must enforce their own human consent flow.
-- Production failover and sustained load have not been verified.
+- Production failover, connection loss and sustained load have not been verified.
 - Credential-pattern redaction cannot detect every possible secret.
 
 Future improvements include distributed rate limiting,

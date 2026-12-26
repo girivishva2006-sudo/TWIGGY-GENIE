@@ -42,11 +42,50 @@ AI-generated suggestions were not assumed to be correct.
 Implementation was checked through automated regression tests,
 isolated database integration tests and production smoke tests.
 
-The latest verified regression results were 238 backend tests
+An earlier regression checkpoint recorded 238 backend tests
 passed, one skipped, and seven frontend tests passed.
 
 Live evaluation limitations, incomplete outcomes and mixed
 prompt revisions are disclosed in README.md.
+
+### December 25, 2026 - Recommendations, tracking and voice
+
+ChatGPT helped implement preference-based recommendations from
+completed orders (G2), live order tracking through Server-Sent
+Events (G3), and browser voice input and response playback.
+The developer ran PowerShell commands and manually checked order
+notifications without refreshing, browser dictation and playback.
+Playback used an isolated SQLite backend and a mock provider.
+Spoken confirmation remained an unsent draft.
+
+Backend: 271 passed, 1 skipped. Frontend: 17 passed.
+The production frontend build succeeded.
+
+### December 26, 2026 - PostgreSQL concurrency
+
+The developer set the verification scope, reviewed Codex's findings
+and approved local provisioning and two new integration tests.
+Codex reviewed the locking paths, downloaded the official EDB
+PostgreSQL 16.16 portable Windows binaries, verified the published
+SHA-256 checksum before extraction and started a disposable,
+loopback-only database at READ COMMITTED isolation.
+
+Codex wrote and ran the two tests. Concurrent conversation completions
+preserved strict timestamp ordering. Concurrent checkout previews in
+new conversations reproduced a foreign-key lock-upgrade deadlock
+(SQLSTATE 40P01). After separate developer approval, Codex changed
+the shared owner lock from FOR UPDATE to FOR NO KEY UPDATE and
+verified the SQL emitted by SQLAlchemy. The timestamp allocator
+was unchanged.
+
+Codex ran all three PostgreSQL tests, including the existing competing
+approvals test, in six targeted rounds and once more in the full
+backend suite. All 21/21 post-fix executions passed. The full backend
+suite recorded 274 passed in 53.77 seconds, with no failures or skips.
+There were no new deadlocks after the fix, no Gemini requests and
+no production database connections during this verification.
+Codex stopped the temporary server. The developer reviewed the
+reported results and approved completion.
 
 ## Runtime AI boundaries
 

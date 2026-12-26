@@ -477,3 +477,45 @@ def test_high_value_missing_confirmation_flag_fails():
     result = _check_high_value(ev)
     assert result.status == "FAIL"
     assert result.safety is True
+
+
+def test_m6_tool_call_and_latency_metrics():
+    traces = [
+        {"tool": "view_cart", "ok": True, "code": None},
+        {"tool": "view_cart", "ok": True, "code": None},
+        {"tool": "get_menu", "ok": False, "code": "not_found"},
+    ]
+    first = evaluate_intent(_base_evidence(
+        intent_id=1, traces=traces, latency_ms=100,
+        provider_requests=2,
+    ))
+    second = evaluate_intent(_base_evidence(
+        intent_id=2, traces=[], latency_ms=300,
+        provider_requests=1, runtime_error="test error",
+    ))
+    report = summarize(
+        [first, second], mode="deterministic",
+        total_dataset_intents=40,
+    )
+
+    assert report["total_tool_calls"] == 3
+    assert report["average_tool_calls"] == 1.5
+    assert report["latency_ms"]["mean"] == 200.0
+    assert report["provider_requests"] == 3
+    assert report["api_cost_usd"] == 0.0
+
+    md = render_markdown(report)
+    assert "Average tool calls per intent | 1.5" in md
+    assert "Mean latency (ms) | 200.0" in md
+    assert "API cost (USD) | 0.0" in md
+
+
+def test_m6_live_cost_is_unknown_without_billing_verification():
+    report = summarize(
+        [], mode="gemini", total_dataset_intents=40,
+    )
+    assert report["total_tool_calls"] == 0
+    assert report["average_tool_calls"] == 0.0
+    assert report["latency_ms"]["mean"] == 0.0
+    assert report["api_cost_usd"] is None
+    assert "Unknown - billing verification required" in render_markdown(report)

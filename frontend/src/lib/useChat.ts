@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { approvalCommand, isApproval, type Order } from './checkout'
 import { account, type Address, ApiError, fetchApi, session } from './api'
 import { readTurn, type Cart, type Commerce } from './stream'
+import { watchOrders, type OrderStatus } from './orderStream'
+
 
 type Summary = { id: string; title: string }
 type Step = { name: string; ok?: boolean }
@@ -36,6 +38,14 @@ export function useChat() {
   const [error, setError] = useState('')
   const [commerce, setCommerce] = useState<Commerce>({})
   const [orders, setOrders] = useState<Order[]>([])
+  const [orderUpdates, setOrderUpdates] = useState<OrderStatus[]>([])
+  const [trackingConnected, setTrackingConnected] = useState(false)
+
+  useEffect(() => watchOrders(
+    row => setOrderUpdates(old => [...old, row].slice(-30)),
+    setTrackingConnected,
+  ), [])
+
   const [addresses, setAddresses] = useState<Address[]>([])
   const [ready, setReady] = useState(false)
   const [syncError, setSyncError] = useState(false)
@@ -207,5 +217,5 @@ export function useChat() {
     })
   }
 
-  return { orders, addresses, ready, syncError, reload, mutate, cancelOrder, threads, more, listError, refresh, id, open, remove, messages, draft, write, send, status, error, commerce }
+  return { orderUpdates, trackingConnected, orders, addresses, ready, syncError, reload, mutate, cancelOrder, threads, more, listError, refresh, id, open, remove, messages, draft, write, send, status, error, commerce }
 }

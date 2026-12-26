@@ -1,14 +1,16 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, HTTPException
 
 from ..schemas.commerce import (
     Add, Basket, Change, Confirm, DishID, Filters, MenuItem, OrderView,
     Placement, Preview, PreviewRequest, RestaurantID, RestaurantResult,
 )
 from ..services import cart, catalog, orders
-from .accounts import DB, Current
+from .accounts import DB, Current, Bearer
+from .order_stream import order_stream
+from sqlalchemy.orm import sessionmaker
 
 router = APIRouter(prefix="/api", tags=["commerce"])
 Search = Annotated[Filters, Query()]
@@ -67,6 +69,18 @@ def place(db: DB, user: Current, data: Placement):
 @router.get("/orders", response_model=list[OrderView])
 def history(db: DB, user: Current):
     return orders.list_orders(db, user)
+
+
+@router.get("/orders/stream",
+            responses={200: {"content": {"text/event-stream": {}}}})
+def live_orders(db: DB, user: Current, bearer: Bearer):
+    if bearer is None:
+        raise HTTPException(401, "Invalid credentials")
+
+    owner = user.id
+    factory = sessionmaker(bind=db.get_bind(), expire_on_commit=False)
+    db.close()
+    return order_stream(factory, owner, bearer.credentials)
 
 
 @router.get("/orders/{order_id}", response_model=OrderView)

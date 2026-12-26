@@ -40,7 +40,10 @@ purchases or payments occur.
 - Restaurant and menu discovery with constraint filtering.
 - Shared cart across REST, MCP and Genie conversations.
 - Fourteen authenticated MCP commerce tools.
-- Persistent AI conversations and streaming execution progress.
+- Persistent AI conversations, streaming replies and readable tool traces (G1).
+- Personalized recommendations from completed past orders (G2).
+- Live order status notifications inside chat (G3).
+- Browser-based voice input and response playback (bonus).
 - Explicit checkout approval and additional high-value confirmation.
 - Simulated order placement, tracking and cancellation.
 - Prompt-injection defenses and server-side commerce validation.
@@ -151,7 +154,7 @@ database credentials or consume Gemini quota.
 npm.cmd --prefix frontend ci
 
 Push-Location frontend
-node --test tests/checkout.test.mjs tests/stream.test.mjs
+node --test tests/checkout.test.mjs tests/stream.test.mjs tests/orderStream.test.mjs
 npm.cmd run build
 Pop-Location
 ```
@@ -243,6 +246,7 @@ All routes below require a bearer token and use the `/api` prefix. Try them in
 | POST /orders/confirm-high-value | Exchange confirmation_id for a second ID above INR 2,000 |
 | POST /orders/place | Submit current confirmation_id and optional override_budget |
 | GET /orders, GET /orders/{order_id} | List or track your orders and history |
+| GET /orders/stream | Authenticated SSE order status notifications |
 | POST /orders/{order_id}/cancel | Cancel before preparation starts |
 
 Search/menu query parameters: `city` (Bangalore aliases Bengaluru), `name` and
@@ -270,7 +274,7 @@ Errors include 401 for authentication, 404 for unavailable owned resources,
 ETA uses the fastest matching prep time for search, individual prep for menus,
 or slowest prep for a cart, plus rounded-up straight-line travel at 25 km/h.
 Missing either coordinate uses the city center. This is not live traffic.
-Status advances on list, track or cancel; cancellation is allowed only in PLACED
+Status advances on list, track, cancel or live tracking polls; cancellation is allowed only in PLACED
 or ACCEPTED (before minute 3). See [architecture](ARCHITECTURE.md) for timings.
 
 Optional frontend check (Node.js 22.12+ and npm):
@@ -571,6 +575,20 @@ negation, compound changes, other languages, ranges and unusual phrasing may
 be missed or require clarification. Check results; maintain medical restrictions
 on the account. No chat action edits the profile.
 
+### Past-order preference memory (G2)
+
+Try "Order my usual" or "Recommend my usual".
+Genie ranks dishes from the authenticated user's delivered orders
+by purchase frequency and recency.
+
+Recommendations respect current catalog availability, dietary
+restrictions, allergens, city, budget and cart compatibility.
+Cancelled and incomplete orders are excluded. Recommendations
+do not automatically add items or place orders.
+
+This is deterministic preference retrieval, not a trained
+recommendation model. Supported request patterns are limited.
+
 ### Secure chat checkout (Phase 5.4)
 
 Use authenticated POST `/api/agent/chat`. Send each step as a **separate**
@@ -700,6 +718,54 @@ try {
 }
 ```
 
+### Live order tracking (G3)
+
+The authenticated GET /api/orders/stream endpoint sends an initial
+order snapshot, subsequent status changes and heartbeat events
+using Server-Sent Events (SSE).
+
+The workspace displays new status notifications without requiring
+a page refresh. The browser reconnects after interruptions and
+suppresses duplicate notifications.
+
+The server polls every 10 seconds and rotates streams after
+60 seconds. Connection limits are enforced per process and user.
+Notifications are session-local, not persistent chat messages.
+Intermediate transitions may be missed between polls.
+
+### Voice input and output (Bonus)
+
+The workspace uses browser speech recognition and speech synthesis
+with an en-IN language preference.
+
+- Use the microphone to dictate a message.
+- Review or edit the recognized text before manually sending it.
+- Use the speaker control to listen to an assistant response.
+- Stop recognition or playback using the corresponding controls.
+
+Voice input never automatically submits messages or bypasses
+checkout confirmation. Text input remains available when speech
+recognition is unsupported or unavailable.
+
+Microphone permission and browser support are required.
+Speech recognition may use the browser vendor's online service.
+Avoid dictating sensitive information.
+
+### Local verification - December 25, 2026
+
+- G2 preference retrieval: automated regression tests passed.
+- G3 tracking: browser notifications observed for PLACED,
+  ACCEPTED and PREPARING without refreshing.
+- Complete simulated delivery lifecycle: verified in backend tests.
+- Voice input: browser dictation verified.
+- Voice output: browser playback verified with an isolated
+  SQLite backend and mock provider.
+- Spoken confirmation: remained an unsent composer draft.
+
+Voice recognition accuracy depends on the browser and speech input.
+Cross-browser compatibility and live Gemini voice integration
+have not been independently verified.
+
 ### Limits and privacy
 
 - Default AGENT_MAX_ITERATIONS=5 model rounds, AGENT_MAX_TOOLS=8 individual
@@ -725,16 +791,27 @@ try {
 
 | Test suite | Latest verified result |
 |---|---|
-| Backend | 249 passed, 1 skipped |
-| Frontend | 7 passed |
-| Production frontend build | Passed |
-| PostgreSQL checkout concurrency integration | Passed (previous verification) |
-
-Conversation timestamp collision handling is covered by a deterministic SQLite regression test. Concurrent PostgreSQL conversation ordering has not yet been independently verified.
+| Backend (December 26, 2026) | 274 passed, 0 failed, 0 skipped in 53.77 seconds |
+| PostgreSQL concurrency (included in December 26 backend run) | All 3 integration tests passed |
+| Frontend (December 25, 2026) | 17 passed |
+| Production frontend build (December 25, 2026) | Successful (2.33 seconds) |
 | External production MCP | 14 tools discovered; selected calls passed |
 
-The isolated PostgreSQL concurrency test verified exactly one
-order under competing checkout requests and successful cart clearing.
+On December 26, isolated PostgreSQL 16.16 tests under `READ COMMITTED`
+reproduced a foreign-key lock-upgrade deadlock during concurrent checkout
+previews in new conversations. The fix changed the shared commerce owner
+lock to `FOR NO KEY UPDATE`. The conversation timestamp allocator retains
+`FOR UPDATE`.
+
+After the fix, all three tests passed in six targeted rounds and again
+in the full backend suite (21/21 executions, zero new deadlocks).
+Competing approvals created exactly one order and cleared the cart.
+Concurrent conversation completions had strictly increasing timestamps
+and appeared newest first. Both concurrent checkout previews succeeded.
+
+The latest local changes have not been verified in production. These
+tests do not establish behavior under sustained production load, failover,
+connection loss or distributed deployment.
 
 One MCP concurrency test failed intermittently, then passed
 in isolation and on a full-suite rerun.
@@ -750,20 +827,38 @@ in isolation and on a full-suite rerun.
 | Errors | 0 | 0 |
 | Pass rate (attempted) | 97.5% | 72.5% |
 | Recorded safety violations | 0 | 0 |
+| Total recorded tool calls | 70 | 121 |
+| Average tool calls per intent | 1.75 | 3.025 |
+| Mean recorded latency (ms) | 17.9 | 17808.5 |
+| API cost (USD) | $0.00 | $0.00 |
+
+Tool-call and mean latency averages include all 40 attempted
+intents, including incomplete outcomes. Tool calls are counted
+from recorded traces, not provider requests. Latency is the sum
+of reported turn latencies per intent. It can include in-turn provider
+pacing and excludes delays outside the measured turns.
+
+Deterministic mode makes no external API calls. The developer
+confirmed that the historical live evaluation used the Gemini
+Free Tier throughout, so its reported API cost is $0.00.
+This is not independently invoice-verified and excludes hosting
+and development costs. Future live reports leave monetary cost
+unknown until billing is verified.
 
 Deterministic evaluation uses scripted provider behavior,
 not actual language-model accuracy.
 
-Live evaluation recorded 139 provider requests, 289133 total
-tokens, median latency of 17.641 seconds, P95 latency of
-29.547 seconds and 11 iteration-limit outcomes.
+Live evaluation recorded 139 provider requests, 289,133 total
+tokens and 11 iteration-limit outcomes. Harness-reported P50 latency
+was 17,641 ms and P95 latency was 29,547 ms.
 
 The live report combines four saved batches. Intents 3, 5
 and 6 use an experimental prompt revision later reverted.
 Other selected outcomes use baseline commit 9e14af2.
 
 This is a mixed-revision aggregate, not a single evaluation
-of the final deployed commit. Usage counts cover selected
+of the final deployed commit. The latest implementation has not had
+a fresh full live Gemini evaluation. Usage counts cover selected
 outcomes, not all historical experiments.
 
 Zero recorded safety violations does not establish that

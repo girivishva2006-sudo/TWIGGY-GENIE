@@ -90,3 +90,66 @@
 .mcp-guide code { font: .88rem var(--font-mono) }
 .mcp-guide li { margin-top:.45rem }
 .mcp-guide summary { font-weight:650; color:var(--color-dark-olive) }
+
+
+/* G3: live order notifications */
+.order-notification {
+  border-left: 3px solid #16a34a;
+}
+
+.order-notification small {
+  display: block;
+  opacity: 0.7;
+  margin-top: 0.25rem;
+}
+
+.tracking-connection {
+  font-size: 0.75rem;
+  opacity: 0.7;
+  padding: 0.35rem 1rem;
+}
+
+/* Bonus: browser voice input and output */
+.voice-play {
+  display: inline-flex;
+  align-items: center;
+  gap: .4rem;
+  margin-top: .8rem;
+  padding: .4rem .75rem;
+  border: 1px solid var(--color-border);
+  border-radius: 1rem;
+  color: var(--color-dark-olive);
+  font-size: .8rem;
+}
+
+.voice-play:hover {
+  background: var(--color-beige);
+}
+
+.composer .voice-mic {
+  background: var(--color-beige);
+  color: var(--color-dark-olive);
+  flex-shrink: 0;
+}
+
+.composer .voice-mic[aria-pressed=true] {
+  background: var(--color-dark-rust);
+  color: white;
+}
+
+.voice-status {
+  width: min(100%, 780px);
+  margin-inline: auto;
+  padding: .35rem 1rem;
+  font-size: .8rem;
+  color: var(--color-dark-rust);
+}
+
+.composer button:disabled {
+  opacity: .45;
+}
+
+@media(max-width:480px) {
+  .composer { gap: .4rem; padding: .65rem; }
+  .composer button { padding: .6rem; }
+}

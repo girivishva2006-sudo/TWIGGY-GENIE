@@ -10,6 +10,7 @@ from ..services import catalog
 from .memory import Pending, budget_action, visible
 from .policy import Policy
 from .provider import Call
+from .preferences import recommend_usual
 
 NUMBERS = "zero one two three four five six seven eight nine ten".split()
 
@@ -84,6 +85,17 @@ def resolve(db, user, policy, recent):
     pending = mem.pending
     mem.pending = None
     question = None
+    usual = re.fullmatch(
+        r"(?:order my usual|get my usual|my usual|"
+        r"suggest my usual|recommend my usual|"
+        r"suggest something based on my previous orders|"
+        r"recommend something based on my past orders)"
+        r"(?: from (.+))?",
+        text,
+    )
+    if usual:
+        return message, recommend_usual(db, user, policy, usual[1])
+
     if re.fullmatch(
         r"(?:show(?: me)? |display |view |get |see |can i see )?(?:the |a )?menu",
         text,

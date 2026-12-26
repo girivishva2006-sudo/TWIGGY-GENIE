@@ -10,13 +10,29 @@
 **/.env.*
 **/*.pem
 **/*.key
+**/*.p12
+**/*.pfx
+**/.npmrc
+**/credentials.json
+**/secrets.json
+**/client_secret.json
+**/service-account.json
+**/service_account.json
+**/application_default_credentials.json
 
 venv
 .venv
+**/venv
+**/.venv
 **/__pycache__
 **/*.pyc
 **/.pytest_cache
 **/.ruff_cache
+**/.coverage
+**/htmlcov
+coverage
+backend/coverage
+frontend/coverage
 
 data
 evals
@@ -24,6 +40,12 @@ backend/tests
 frontend/tests
 frontend/node_modules
 frontend/dist
+dist
+backend/dist
+build
+backend/build
+frontend/build
+**/*.tsbuildinfo
 
 **/*.db
 **/*.sqlite3

@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, selectinload, load_only
 
 from ..models.commerce import Cart, Confirmation, Dish, Order, OrderItem, Restaurant, StatusEvent
 from ..models.user import User
@@ -180,6 +180,54 @@ def list_orders(db: Session, user: User):
     for order in orders:
         _advance(order, instant)
     result = [_view(order) for order in orders]
+    db.commit()
+    return result
+
+
+def tracking_snapshot(db: Session, user: User):
+    """Advance active orders and return minimal owner-scoped status data."""
+    lock_owner(db, user.id)
+
+    terminal = select(StatusEvent.order_id).where(
+        StatusEvent.status.in_(("DELIVERED", "CANCELLED"))
+    )
+
+    active = db.scalars(
+        select(Order).where(
+            Order.user_id == user.id,
+            Order.id.not_in(terminal),
+        ).options(
+            load_only(Order.id, Order.created_at, Order.eta_minutes),
+            selectinload(Order.history),
+        )
+    ).all()
+
+    instant = now()
+    for order in active:
+        _advance(order, instant)
+
+    db.flush()
+
+    latest = (
+        select(StatusEvent.status)
+        .where(StatusEvent.order_id == Order.id)
+        .order_by(StatusEvent.sequence.desc())
+        .limit(1)
+        .correlate(Order)
+        .scalar_subquery()
+    )
+
+    rows = db.execute(
+        select(Order.id, latest.label("status"))
+        .where(Order.user_id == user.id)
+        .order_by(Order.created_at.desc(), Order.id)
+    ).all()
+
+    result = [
+        {"order_id": str(order_id), "status": status}
+        for order_id, status in rows
+    ]
+
     db.commit()
     return result
 

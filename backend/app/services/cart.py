@@ -10,8 +10,8 @@ from .catalog import CommerceError, require_safe
 
 
 def lock_owner(db: Session, user_id: UUID) -> User:
-    # Common serialization point even when this user has no cart yet.
-    return db.get(User, user_id, with_for_update=True, populate_existing=True)
+    # FOR NO KEY UPDATE serializes owner writes without blocking foreign-key KEY SHARE locks.
+    return db.get(User, user_id, with_for_update={"key_share": True}, populate_existing=True)
 
 
 def invalidate(db: Session, user_id: UUID):

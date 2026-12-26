@@ -2,10 +2,11 @@ import { McpConnection } from '../components/McpConnection'
 import { Cart } from './Cart'
 import { useEffect, useRef } from 'react'
 import { NavLink, Outlet } from 'react-router'
-import { LayoutGrid, UserRound, LogOut, Sprout, ArrowUp, Plus, Trash2, Check, Clock, CircleAlert } from 'lucide-react'
+import { LayoutGrid, UserRound, LogOut, Sprout, ArrowUp, Plus, Trash2, Check, Clock, CircleAlert, Mic, MicOff, Volume2, VolumeX } from 'lucide-react'
 import { Brand, useMenu } from '../components/Brand'
 import { useSession } from '../lib/session'
 import { useChat } from '../lib/useChat'
+import { useVoice } from '../lib/useVoice'
 
 type Chat = ReturnType<typeof useChat>
 
@@ -48,13 +49,28 @@ const toolNames = new Map(Object.entries({
   track_order: 'Check order', cancel_order: 'Cancel order',
 }))
 
+const orderLabels = {
+  PLACED: 'Your order has been placed.',
+  ACCEPTED: 'The restaurant has accepted your order.',
+  PREPARING: 'The restaurant is preparing your food.',
+  OUT_FOR_DELIVERY: 'Your food is out for delivery!',
+  DELIVERED: 'Your order has been delivered. Enjoy your meal!',
+  CANCELLED: 'Your order has been cancelled.',
+}
+
 export function Workspace() {
   const chat = useChat()
+  const voice = useVoice()
   const log = useRef<HTMLDivElement>(null)
   const busy = !!chat.status
+
+  useEffect(() => {
+    voice.stopListening()
+    voice.stopSpeaking()
+  }, [chat.id, busy])
   useEffect(() => {
     if (log.current) log.current.scrollTop = log.current.scrollHeight
-  }, [chat.messages, chat.status, chat.error])
+  }, [chat.messages, chat.status, chat.error, chat.orderUpdates])
 
   return <div className="shell chat-shell">
     <Sidebar chat={chat}/>
@@ -73,21 +89,68 @@ export function Workspace() {
               {s.name === 'check_preview' ? 'Validate order preview' : toolNames.get(s.name) ?? 'Food service'} · {s.ok === undefined ? 'Running' : s.ok ? 'Done' : 'Failed'}
             </div>)}
             <p>{m.content}</p>
+            {m.role === 'assistant' && m.content.trim() &&
+              voice.canSpeak && !busy && (
+              <button type="button" className="voice-play"
+                aria-label="Read Genie response aloud"
+                onClick={() => voice.speaking
+                  ? voice.stopSpeaking()
+                  : voice.speak(m.content)}>
+                {voice.speaking ? <VolumeX size={18}/> : <Volume2 size={18}/>}
+                {voice.speaking ? 'Stop playback' : 'Listen'}
+              </button>
+            )}
           </article>)}
+          {chat.orderUpdates.map((update, i) =>
+            <article className="assistant order-notification"
+              key={update.order_id + '-' + update.status + '-' + i}>
+              <strong>Genie - Live order update</strong>
+              <small>Order #{update.order_id.slice(0, 8)}</small>
+              <p>{orderLabels[update.status]}</p>
+            </article>
+          )}
           {busy && <p role="status">{chat.status}</p>}
           {chat.syncError && <p role="alert">Refresh cart and orders to continue.</p>}
           {chat.error && <p role="alert">{chat.error}</p>}
         </div>
-        <form className="composer" onSubmit={e => { e.preventDefault(); chat.send() }}>
+        <div className="tracking-connection">
+          {chat.trackingConnected
+            ? 'Live order tracking connected'
+            : 'Connecting to live order tracking...'}
+        </div>
+        {voice.error && <p className="voice-status" role="alert">{voice.error}</p>}
+        {voice.listening && <p className="voice-status" role="status">
+          Listening... Review your message before sending.
+        </p>}
+        <form className="composer" onSubmit={e => {
+          e.preventDefault()
+          if (!voice.listening) chat.send()
+        }}>
           <textarea aria-label="Message Genie" placeholder="Ask Genie about food…" rows={2} maxLength={4000}
-            value={chat.draft} readOnly={busy} onChange={e => chat.write(e.target.value)}
+            value={chat.draft} readOnly={busy || voice.listening} onChange={e => chat.write(e.target.value)}
             onKeyDown={e => {
               if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault()
                 if (!e.repeat) e.currentTarget.form?.requestSubmit()
               }
             }}/>
-          <button aria-label="Send message" disabled={busy || !chat.ready || !chat.draft.trim()}><ArrowUp/></button>
+          {voice.canListen && <button type="button"
+            className="voice-mic"
+            aria-label={voice.listening ? 'Stop listening' : 'Start voice input'}
+            aria-pressed={voice.listening}
+            title="Speech recognition may use your browser provider's online service"
+            disabled={busy || !chat.ready}
+            onClick={() => voice.listening
+              ? voice.stopListening()
+              : voice.listen(text => chat.write(
+                  (chat.draft + ' ' + text).trim().slice(0, 4000)
+                ))}>
+            {voice.listening ? <MicOff/> : <Mic/>}
+          </button>}
+          <button aria-label="Send message"
+            disabled={busy || voice.listening || !chat.ready || !chat.draft.trim()}>
+            <ArrowUp/>
+          </button>
         </form>
       </section>
       <Cart chat={chat}/>

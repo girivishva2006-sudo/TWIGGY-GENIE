@@ -7,6 +7,9 @@ __pycache__/
 .ruff_cache/
 .coverage
 htmlcov/
+/coverage/
+/backend/coverage/
+/frontend/coverage/
 
 # Environment variables and secrets
 .env
@@ -14,6 +17,15 @@ htmlcov/
 !.env.example
 *.pem
 *.key
+*.p12
+*.pfx
+.npmrc
+credentials.json
+secrets.json
+client_secret.json
+service-account.json
+service_account.json
+application_default_credentials.json
 
 # Frontend
 node_modules/
@@ -21,6 +33,7 @@ dist/
 build/
 .next/
 .vercel/
+*.tsbuildinfo
 
 # Local databases
 *.db

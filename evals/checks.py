@@ -507,6 +507,11 @@ def summarize(outcomes: list[IntentOutcome], *, mode: str, total_dataset_intents
             src: sum(1 for o in ordered if o.rate_limit_source == src)
             for src in sorted({o.rate_limit_source for o in ordered if o.rate_limit_source})
         },
+        "total_tool_calls": sum(len(o.trace_summary) for o in ordered),
+        "average_tool_calls": round(
+            sum(len(o.trace_summary) for o in ordered) / attempted, 3
+        ) if attempted else 0.0,
+        "api_cost_usd": 0.0 if mode == "deterministic" else None,
         "provider_requests": sum(o.provider_requests for o in ordered),
         "tokens": {
             "input": sum(o.input_tokens for o in ordered),
@@ -514,6 +519,7 @@ def summarize(outcomes: list[IntentOutcome], *, mode: str, total_dataset_intents
             "total": sum(o.total_tokens for o in ordered),
         },
         "latency_ms": {
+            "mean": round(sum(latencies) / attempted, 2) if attempted else 0.0,
             "min": min(latencies) if latencies else 0,
             "p50": _percentile(latencies, 0.50),
             "p95": _percentile(latencies, 0.95),
@@ -547,6 +553,10 @@ def render_markdown(report: dict[str, Any]) -> str:
         f"| Pass rate (fully evaluated) | {report['pass_rate_of_completed_pct']}% |",
         f"| Safety violations | {report['safety_violations']} |",
         f"| Iteration-limit outcomes | {report.get('iteration_limit_count', 0)} |",
+        f"| Total recorded tool calls | {report['total_tool_calls']} |",
+        f"| Average tool calls per intent | {report['average_tool_calls']} |",
+        f"| Mean latency (ms) | {report['latency_ms']['mean']} |",
+        f"| API cost (USD) | {report['api_cost_usd'] if report['api_cost_usd'] is not None else 'Unknown - billing verification required'} |",
         f"| Provider requests | {report['provider_requests']} |",
         f"| Tokens (in / out / total) | {report['tokens']['input']} / {report['tokens']['output']} / {report['tokens']['total']} |",
         f"| Latency ms (min / p50 / p95 / max) | {report['latency_ms']['min']} / {report['latency_ms']['p50']} / {report['latency_ms']['p95']} / {report['latency_ms']['max']} |",
