@@ -1,6 +1,6 @@
 """Trusted per-turn policy. No policy field is a model or MCP argument."""
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from uuid import UUID
 
 from sqlalchemy import select
@@ -38,6 +38,8 @@ class Policy:
     invalidated_checkout: bool = False
     history_ref: tuple[str, UUID] | None = None
     selection: MenuItem | None = None
+    food_query: str | None = None
+    shown_ids: list[str] = field(default_factory=list)
 
     @property
     def request(self):
@@ -55,18 +57,22 @@ class Policy:
                     and not re.match(r"(?:add|save|remove|update|clear) ", text))
 
     @property
+    def food_text(self):
+        # A restaurant's name is not a dish requirement.
+        return self.food_query if self.food_query is not None else self.request
+
+    @property
     def chicken(self):
-        return not self.plan and bool(re.search(r"\bchicken\b", self.request))
+        return bool(re.search(r"\bchicken\b", self.food_text))
 
     @property
     def mild(self):
-        return not self.plan and bool(re.search(r"\b(?:(?:not |non[ -]?)(?:too )?spicy|mild|low spice)\b",
-                                                self.request))
+        return bool(re.search(r"\b(?:(?:not |non[ -]?)(?:too )?spicy|mild|low spice)\b", self.food_text))
 
     @property
     def spicy(self):
-        return not self.plan and not self.mild and bool(re.search(r"\bspicy\b", self.request) and not re.search(
-            r"\b(?:less|no|prefer|like|love) spicy\b", self.request))
+        return not self.mild and bool(re.search(r"\bspicy\b", self.food_text) and not re.search(
+            r"\b(?:less|no|prefer|like|love) spicy\b", self.food_text))
 
     @property
     def additions(self):
@@ -112,6 +118,7 @@ class Policy:
         if city and filters.city and catalog.city_key(city) != catalog.city_key(filters.city):
             raise CommerceError("city_mismatch", "Check your selected city")
         chicken, spicy, mild = self.chicken, self.spicy, self.mild
+        egg = re.search(r"^(?:(?:spicy|mild|not spicy|non[- ]?spicy) )?egg\b(?![- ]free)", self.food_text)
         remaining = tighter(user.budget, self.memory.hard.max_total)
         if remaining is not None:
             remaining -= self.current.total
@@ -122,10 +129,12 @@ class Policy:
         def matches(dish):
             return ((not chicken or (dish.veg_type == "nonveg" and re.search(r"\bchicken\b", dish.name, re.I)))
                     and (not chicken or not re.search(r"\b(?:mock|imitation|plant.based) chicken\b", dish.name, re.I))
+                    and (not egg or dish.veg_type == "egg")
                     and (not spicy or dish.spice_level >= 4)
                     and (not mild or dish.spice_level <= 1))
 
         return filters.model_copy(update={"city": city or filters.city, "is_open": True,
+                                          "spice_level": None if spicy else filters.spice_level,
                                           "max_price": tighter(remaining, filters.max_price)}), matches
 
     def filters(self, args):

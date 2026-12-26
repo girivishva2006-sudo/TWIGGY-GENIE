@@ -901,3 +901,18 @@ tool traces and detailed runtime errors.
 - Ambiguous requests may require clarification. Partial results may appear alongside a frontend error indicator.
 
 December 26 regression: 293 backend tests passed, including 19 new discovery tests and all three PostgreSQL concurrency tests. Live Gemini verification of this revision remains pending.
+
+### Deterministic constrained discovery
+
+Recognized food searches and named restaurant menu requests use
+validated catalog tools without requiring Gemini. Broad discovery
+checks up to four matching restaurant menus and displays up to
+25 verified dishes, with search coverage disclosed.
+
+Local verification using the competition dataset confirmed both
+previously failing Chennai requests over REST and SSE with zero
+provider requests. The complete backend regression suite passed
+304 tests, including all three PostgreSQL concurrency tests.
+
+Production verification remains pending. Historical evaluation
+metrics are unchanged.

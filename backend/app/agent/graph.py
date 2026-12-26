@@ -17,7 +17,7 @@ from ..schemas.agent import ChatResponse, ToolTrace, Usage
 from ..schemas.commerce import Basket
 from ..schemas.stream import CartUpdated, Status, ToolCompleted, ToolStarted
 from .progress import Progress
-from .provider import Exchange, Provider, ProviderError, Reply
+from .provider import Call, Exchange, Provider, ProviderError, Reply
 from .policy import CART_WRITES, READS, Policy
 from .render import ERRORS, PROMPTS, describe, discovery_answer
 from .tools import DECLARATIONS, dispatch, for_provider, prepare
@@ -71,7 +71,21 @@ class State(TypedDict, total=False):
 async def model(state: State, runtime: Runtime[Turn]):
     turn = runtime.context
     if turn.policy.plan:
-        return {"reply": Reply(text="DONE") if state["history"] else Reply(calls=(turn.policy.plan,))}
+        if not state["history"]:
+            return {"reply": Reply(calls=(turn.policy.plan,))}
+        if (turn.policy.food_query and turn.policy.plan.name == "search_restaurants"
+                and len(state["history"]) == 1):
+            # One bounded batch of menus from the verified, already-filtered search.
+            rows = turn.results[0]["data"]["restaurants"]
+            if rows:
+                if len(state["history"]) >= settings.agent_max_iterations:
+                    return {"error": "iteration_limit"}
+                count = min(4, settings.agent_max_tools - len(turn.traces))
+                if count <= 0:
+                    return {"error": "tool_limit"}
+                return {"reply": Reply(calls=tuple(Call("get_menu", {"restaurant_id": r["id"]})
+                                                   for r in rows[:count]))}
+        return {"reply": Reply(text="DONE")}
     if len(state["history"]) >= settings.agent_max_iterations:
         return {"error": "iteration_limit"}
     for attempt in range(2):
@@ -183,7 +197,7 @@ async def run_turn(subject: UUID, message: str, provider: Provider, policy: Poli
         state = await graph.ainvoke({"message": message, "history": []}, context=turn,
                                     config={"recursion_limit": 2 * settings.agent_max_iterations + 3})
     error = state.get("error")
-    if (policy.discovery and turn.results and
+    if (policy.food_query is not None and error) or (policy.discovery and turn.results and
             error in (None, "iteration_limit", "tool_limit", "clarification_required", "approval_unavailable")):
         answer = discovery_answer(policy, turn.results, error)
     elif error:

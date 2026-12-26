@@ -35,13 +35,21 @@ ERRORS = {
 def discovery_answer(policy, results, error):
     """Only summarize completed catalog calls; the original error remains terminal."""
     menus = [entry["data"]["dishes"] for entry in results if entry["tool"] == "get_menu"]
-    dishes = list({d["id"]: d for menu in menus for d in menu}.values())[:25]
+    candidates = list({d["id"]: d for menu in menus for d in menu}.values())
+    if policy.food_query:
+        candidates.sort(key=lambda d: (d["price"], d["id"]))
+    dishes = candidates[:25]
     restaurants = {r["id"]: r for entry in results if entry["tool"] == "search_restaurants"
                    for r in entry["data"]["restaurants"]}
     prefix = ""
     if error:
-        reason = "Search limit reached" if error in ("iteration_limit", "tool_limit") else "Unrequested action blocked"
-        prefix = f"Search incomplete: {reason}.\n"
+        if error in ("iteration_limit", "tool_limit"):
+            reason = "Search limit reached."
+        elif error in ("clarification_required", "approval_unavailable"):
+            reason = "Unrequested action blocked."
+        else:
+            reason = ERRORS.get(error, "A catalog lookup failed.")
+        prefix = f"Search incomplete: {reason}\n"
     if policy.spicy:
         prefix += "Spicy: catalog spice level 4 or 5 out of 5.\n"
     if policy.chicken:
@@ -50,15 +58,22 @@ def discovery_answer(policy, results, error):
         match = next((restaurants[d["restaurant_id"]] for d in dishes if d["restaurant_id"] in restaurants),
                      next(iter(restaurants.values())))
         return prefix + describe("search_restaurants", {"restaurants": [match]})
+    if error and not dishes and (policy.food_query is not None or not restaurants):
+        return prefix + "No dishes were verified before the search stopped."
     if not menus:
-        if policy.chicken and not restaurants:
+        if (policy.chicken or policy.food_query) and not restaurants:
             return prefix + "No matching dishes could be verified in the restaurants checked."
         return prefix + describe("search_restaurants", {"restaurants": list(restaurants.values())})
     if not dishes:
         return prefix + "No matching dishes could be verified in the menus checked."
-    answer = describe("get_menu", {"dishes": dishes})
-    if policy.chicken and visible(answer) == answer:
-        policy.memory.shown_chicken = [MenuItem.model_validate(d) for d in dishes]
+    if policy.food_query and restaurants:
+        prefix += f"Checked {len(menus)} of {len(restaurants)} matching restaurant menus. "
+        prefix += f"Showing {len(dishes)} of {len(candidates)} dishes from those menus.\n"
+    answer = "\n".join(f"{d['restaurant_id']}: " + describe("get_menu", {"dishes": [d]}) for d in dishes)
+    if visible(answer) == answer:
+        policy.shown_ids = [d["id"] for d in dishes]
+        if policy.chicken:
+            policy.memory.shown_chicken = [MenuItem.model_validate(d) for d in dishes]
     return prefix + answer
 
 

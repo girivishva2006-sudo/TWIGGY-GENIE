@@ -201,7 +201,7 @@ def next_activity_timestamp(db, owner):
 
 
 def finish(owner, policy, result):
-    record_results(policy.memory, result)
+    record_results(policy, result)
     cid = policy.conversation_id
     with database.SessionLocal.begin() as db:
         # Arm a prompt only when its visible message is persisted. Preserve the

@@ -115,3 +115,12 @@ Developer production testing exposed incomplete Chennai discovery responses and 
 Nine of fourteen initial discovery regression cases failed before the fix, including an unsolicited cart mutation. The final targeted suite passed 157 tests. The complete backend suite passed 293 tests in 43.22 seconds, including all three PostgreSQL concurrency tests, with no failures or skips.
 
 No Gemini requests, external API calls or production database connections were made during implementation verification. Historical evaluation evidence was preserved. Exact production failure codes and live behaviour of this revision remain unverified.
+
+### December 26 - Discovery reliability refinement
+
+ChatGPT assisted with production failure diagnosis and source review.
+Codex assisted with deterministic discovery implementation and
+regression testing. Both reported Chennai scenarios passed locally
+over REST and SSE without Gemini requests. The complete backend
+suite reported 304 passing tests, including three disposable
+PostgreSQL concurrency tests. Production confirmation remains pending.

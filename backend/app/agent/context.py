@@ -7,12 +7,39 @@ from sqlalchemy import select
 from ..models.commerce import Dish, Restaurant
 from ..schemas.commerce import Filters
 from ..services import catalog
-from .memory import Pending, budget_action, visible
+from .memory import CURRENCY, LABEL, Pending, budget_action, visible
 from .policy import Policy
 from .provider import Call
 from .preferences import recommend_usual
 
 NUMBERS = "zero one two three four five six seven eight nine ten".split()
+
+# Only route a complete, supported food request. remember() has already validated
+# the hard constraints; don't silently discard unrecognized qualifiers.
+_CITY = "|".join((*catalog.CENTERS, "bangalore"))
+_FOOD = r"(?:vegetarian|veg|jain|eggetarian|egg(?:[- ]based)?|chicken)"
+_SPICE = r"(?:spicy|mild|not spicy|non[- ]?spicy)"
+_FILTER = (
+    rf"(?:in (?:{_CITY})|(?:under|below|within|at most|up to|max|budget) {CURRENCY}?\s*\d+(?: min(?:ute)?s?)?"
+    rf"|(?:without|avoid|exclude|no) {LABEL}(?:(?:, | and ){LABEL})*"
+    rf"|{LABEL}[- ]free|(?:{_FOOD}|{_SPICE})(?: only)?|spice level \d)"
+)
+_QUERY = re.compile(
+    rf"(?:(?:{_SPICE} )?{_FOOD}(?: only)?(?: (?:dishes|food|meals|options|items))?|{_SPICE} dishes)"
+    rf"(?:(?:, | and | ){_FILTER})*"
+)
+
+
+def _menu_target(text):
+    match = re.fullmatch(
+        r"(?:show(?: me)? |display |view |get |see |can i see )?"
+        r"(?:the )?menu (?:(?:of|for|at|from) |(?=r\d{3}\b))(.+)", text)
+    if match:
+        parts = re.split(r",\s*| (?:with |(?=under |below |without |within |in |up to |at most |spice level ))",
+                         match[1], maxsplit=1)
+        return parts[0], parts[1].removeprefix("with ") if len(parts) > 1 else ""
+    if match := re.fullmatch(r"(?:find|show(?: me)?|list) (.+?) (?:at|from) (r\d{3})\b(.*)", text):
+        return match[2], match[1] + match[3]
 
 
 def prompt(policy: Policy, messages, dishes):
@@ -107,20 +134,20 @@ def resolve(db, user, policy, recent):
             "Which restaurant's menu would you like to explore? "
             "I can also suggest restaurants in your city."
         )
-    named_menu = re.fullmatch(
-        r"(?:show(?: me)? |display |view |get |see |can i see )?"
-        r"(?:the )?menu (?:of|for|at|from) (.+)",
-        text,
-    )
-    if named_menu:
-        target = named_menu[1].strip()
+    if named_menu := _menu_target(text):
+        target, query = named_menu
+        if query and not (_QUERY.fullmatch(query) or re.fullmatch(rf"{_FILTER}(?:(?:, | and | ){_FILTER})*", query)):
+            return message, "Please specify one restaurant ID and supported dish, diet, price or allergy filters."
+        rid = target if re.fullmatch(r"r\d{3}", target) else None
+        name = None if rid else target
+        if pair := re.fullmatch(r"(.+?) \((r\d{3})\)", target):
+            name, rid = pair.groups()
         restaurants = db.scalars(
             select(Restaurant).order_by(Restaurant.id)
         ).all()
         matches = [
             r for r in restaurants
-            if r.name.casefold() == target
-            or r.id.casefold() == target
+            if (rid is None or r.id.casefold() == rid) and (name is None or r.name.casefold() == name)
         ]
         city = mem.hard.city or catalog.city_key(user.city or "")
         local = [
@@ -128,6 +155,7 @@ def resolve(db, user, policy, recent):
             if catalog.city_key(r.city) == city
         ]
         if len(local) == 1:
+            policy.food_query = query
             policy.plan = Call(
                 "get_menu",
                 {"restaurant_id": local[0].id, "city": local[0].city},
@@ -143,6 +171,12 @@ def resolve(db, user, policy, recent):
                 f"not your current delivery city ({city.title()}). "
                 "Would you like to explore restaurants in your city?"
             )
+        return message, "I couldn't verify that restaurant name and ID. Which restaurant ID should I use?"
+    search = re.fullmatch(r"(?:find|show|list|suggest|recommend|search for|get)(?: me)? (?:some )?(.+)", text)
+    if search and _QUERY.fullmatch(search[1]):
+        policy.food_query = search[1]
+        policy.plan = Call("search_restaurants", {"is_open": True})
+        return message, None
     if pending and pending.action in ("add", "remove", "update", "swap") and re.fullmatch(r"d\d{4}", text):
         if pending.choices and text.upper() not in pending.choices:
             mem.pending = pending
@@ -227,7 +261,8 @@ def resolve(db, user, policy, recent):
     return message, question
 
 
-def record_results(memory, result):
+def record_results(policy, result):
+    memory = policy.memory
     for entry in result.results:
         name, data = entry["tool"], entry["data"]
         memory.recent_actions = (memory.recent_actions + [name])[-5:]
@@ -239,7 +274,9 @@ def record_results(memory, result):
             ids = [r["id"] for r in data["restaurants"][:12]]
             memory.restaurants = (ids + memory.restaurants)[:12] if len(ids) == 1 else ids
             memory.dishes = []
-    if memory.shown_chicken:
+    if policy.food_query is not None:
+        memory.dishes = policy.shown_ids
+    elif memory.shown_chicken:
         memory.dishes = [d.id for d in memory.shown_chicken]
     if not memory.pending and not result.results and result.response.endswith("?"):
         memory.pending = Pending(action="details", question=visible(result.response.splitlines()[-1])[:240])

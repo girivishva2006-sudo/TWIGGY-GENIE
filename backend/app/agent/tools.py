@@ -25,7 +25,8 @@ def _parameter(schema):
     # The registry's optional fields use T | null. Advertise omission instead.
     if "anyOf" in schema:
         schema = next(option for option in schema["anyOf"] if option["type"] != "null")
-    out = {key: schema[key] for key in ("type", "enum", "minimum", "maximum", "maxItems")
+    out = {key: schema[key] for key in ("type", "enum", "minimum", "maximum", "maxItems",
+                                       "pattern", "minLength", "maxLength", "additionalProperties")
            if key in schema}
     if "exclusiveMinimum" in schema and schema["type"] == "integer":
         out["minimum"] = schema["exclusiveMinimum"] + 1
@@ -38,8 +39,26 @@ def _parameter(schema):
     return out
 
 
+_HINTS = {
+    "restaurant_id": "Required menu ID, e.g. R042. Never pass a restaurant name or parentheses.",
+    "name": "Restaurant name filter only, not a dish or ingredient.",
+    "spice_level": "Exact integer 0-5. Omit for spicy (server checks 4-5); never send a range.",
+    "max_price": "Inclusive whole INR per dish; omit currency symbols.",
+    "allergens": "Array of excluded allergen labels. Omit if unspecified.",
+}
+
+
+def _declaration(tool):
+    schema = _parameter(tool.inputSchema)
+    if tool.name in {"search_restaurants", "get_menu"}:
+        for key, field in schema["properties"].items():
+            if key in _HINTS:
+                field["description"] = _HINTS[key]
+    return {"name": tool.name, "description": tool.description, "parametersJsonSchema": schema}
+
+
 DECLARATIONS = [
-    {"name": t.name, "description": t.description, "parametersJsonSchema": _parameter(t.inputSchema)}
+    _declaration(t)
     for t in registry.DEFINITIONS if t.name in ALLOWED
 ]
 

@@ -13,7 +13,8 @@ DIETS = ("jain", "veg", "eggetarian", "nonveg")  # narrowest first
 CUISINES = ("south indian", "north indian", "street food", "chinese", "biryani",
             "seafood", "desserts", "healthy")
 LABELS = {"peanuts": "peanut", "milk": "dairy", "eggs": "egg", "tree nuts": "tree_nut",
-          "tree nut": "tree_nut", "tree_nut": "tree_nut", "peanut": "peanut", "dairy": "dairy",
+          "tree nut": "tree_nut", "tree_nut": "tree_nut", "tree-nut": "tree_nut", "tree-nuts": "tree_nut",
+          "peanut": "peanut", "dairy": "dairy",
           "gluten": "gluten", "egg": "egg", "soy": "soy", "shellfish": "shellfish"}
 LABEL = r"(?:%s)\b" % "|".join(LABELS)
 

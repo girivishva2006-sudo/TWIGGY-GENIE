@@ -605,3 +605,12 @@ Catalog filtering combines account restrictions, conversation constraints and su
 Cheapest chicken dish selection uses bounded references from the preceding turn. Ambiguous or stale references are rejected, and the selected dish is revalidated through existing cart safeguards.
 
 Tradeoffs: conservative English request patterns, catalog-based chicken identification, limited recommendation scope and possible frontend error indicators alongside partial results. Existing MCP contracts, checkout approval and PostgreSQL locking remain unchanged.
+
+### Deterministic discovery routing
+
+Recognized constrained food requests follow a deterministic
+LangGraph tool path using validated restaurant and menu calls.
+Account restrictions and conversation constraints remain enforced
+by trusted server-side policy. Unsupported requests retain the
+guarded provider fallback. Search coverage is bounded and disclosed,
+and terminal errors preserve verified partial results.
